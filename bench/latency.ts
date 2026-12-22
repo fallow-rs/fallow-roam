@@ -10,10 +10,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
-import { CHANGE_CONTRACT, EDIT_DIALOG_OLD, Scene, toolEnds } from "../test/scene.ts";
+import { CHANGE_CONTRACT, EDIT_DIALOG_OLD, REFUND, Scene, toolEnds } from "../test/scene.ts";
 
 const FILES = 5_000;
-const CHANGES = 12;
+const CHANGES = 8;
 const EDITS = 40;
 
 /** 5,000 modules in 50 folders of `apps/web`, each one with a typed function, and each one an importer of the one before. */
@@ -37,7 +37,6 @@ const at = (times: readonly number[], share: number) =>
 const line = (what: string, times: readonly number[]) =>
 	console.log(`${what}: n ${times.length}, p50 ${at(times, 0.5)} ms, p95 ${at(times, 0.95)} ms`);
 
-const REFUND = "packages/payments/src/refund.ts";
 const ORIGINAL = readFileSync(new URL(`../demo/harbourline/${REFUND}`, import.meta.url), "utf8");
 
 const scene = await Scene.start({ gate: "tell", prepare: bulk });
@@ -67,6 +66,7 @@ try {
 				.then(() => Date.now());
 			const ended = toolEnds(await scene.said(alone, text)).at(-1)!;
 			const ms = (await seen) - ended;
+			console.log(`  ${text} ${ms} ms`);
 			if (there) changed.push(ms);
 		}
 	}
@@ -95,6 +95,7 @@ try {
 		const seen = crossing.then(() => Date.now());
 		const ended = toolEnds(await scene.said(a, `Step ${i}.`)).at(-1)!;
 		shown.push((await seen) - ended);
+		console.log(`  Step ${i}. ${shown.at(-1)} ms`);
 	}
 	line("write to crossing on the board", shown);
 
