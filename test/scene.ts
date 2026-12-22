@@ -33,6 +33,7 @@ import {
 	callAnswer,
 	ids,
 	owner as machineOwner,
+	person as newPerson,
 	type PagePerson,
 	TEST_MODEL_PROVIDER,
 	type TestServer,
@@ -55,10 +56,15 @@ export type SceneOptions = {
 	readonly privateSessions?: boolean;
 };
 
+/** Who each step acts as, when it is not the owner. */
+type Who = PagePerson | undefined;
+
 export type SessionOptions = {
 	readonly private?: boolean;
 	/** Where it works; left out: the project's folder. */
 	readonly folder?: string;
+	/** Who makes it; left out: the owner. */
+	readonly by?: PagePerson;
 };
 
 const PATH = process.env.PATH ?? "";
@@ -123,7 +129,7 @@ export class Scene {
 
 	/** A session in the project whose agent follows `script`. */
 	async session(name: string, script: readonly string[], options: SessionOptions = {}): Promise<SessionId> {
-		const session = await this.#session(name, script, options.folder);
+		const session = await this.#session(name, script, options);
 		if (options.private === true) await this.makePrivate(session);
 		return session;
 	}
@@ -150,7 +156,7 @@ export class Scene {
 		return folder;
 	}
 
-	async #session(name: string, script: readonly string[], folder?: string): Promise<SessionId> {
+	async #session(name: string, script: readonly string[], { folder, by: maker }: SessionOptions): Promise<SessionId> {
 		const provider = await testModelProvider(
 			this.t,
 			{ workspace: this.home, by: this.owner, script, name: `Model ${name}` },
@@ -159,7 +165,7 @@ export class Scene {
 		const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
 		return this.asServer(async (ctx) => {
 			const things = await ctx.get(Things, {});
-			const by = { kind: "person", person: this.owner.person } as const;
+			const by = { kind: "person", person: (maker ?? this.owner).person } as const;
 			const machine = (await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value as MachineId;
 			const at =
 				folder === undefined
@@ -176,11 +182,16 @@ export class Scene {
 	}
 
 	/** Sends `text` to the session's main conversation. */
-	async send(session: SessionId, text = "Go."): Promise<void> {
+	async send(session: SessionId, text = "Go.", who?: Who): Promise<void> {
 		await this.as(async (ctx) => {
 			const feed = await this.mainOf(session, ctx);
 			await withTicks(feed, "send")!.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ctx);
-		});
+		}, who);
+	}
+
+	/** A new person with the role Editor in the project. */
+	async person(name: string): Promise<PagePerson> {
+		return newPerson(this.t, { name, in: [this.home] }, context);
 	}
 
 	/** Waits until the session's agent said `text`. */
@@ -211,7 +222,7 @@ export class Scene {
 	}
 
 	/** The first open request of type `type` in the owner's Inbox. */
-	async request(type: "crossing" | "ask"): Promise<{ request: string; input: unknown }> {
+	async request(type: "crossing" | "ask", who?: Who): Promise<{ request: string; input: unknown }> {
 		const name = `fallow.commons.${type}`;
 		return this.as(async (ctx) => {
 			const inbox = await ctx.get(RequestInbox, {});
@@ -229,11 +240,14 @@ export class Scene {
 			} finally {
 				await watching.stop();
 			}
-		});
+		}, who);
 	}
 
-	async answer(request: string, answer: Record<string, string>): Promise<void> {
-		await this.as(async (ctx) => (await ctx.get(Request, { request: request as never })).answer!({ answer }, ctx));
+	async answer(request: string, answer: Record<string, string>, who?: Who): Promise<void> {
+		await this.as(
+			async (ctx) => (await ctx.get(Request, { request: request as never })).answer!({ answer }, ctx),
+			who,
+		);
 	}
 
 	async mainKey(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
@@ -251,8 +265,8 @@ export class Scene {
 		return this.t.host.root(fn, context);
 	}
 
-	async as<T>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>): Promise<T> {
-		return (await this.t.client(this.owner, context)).root(fn, context);
+	async as<T>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>, who: Who = this.owner): Promise<T> {
+		return (await this.t.client(who, context)).root(fn, context);
 	}
 }
 
