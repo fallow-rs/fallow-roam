@@ -1,4 +1,4 @@
-// End to end, the gate: a real server, real session workers, the test model and the stand-in Fallow on PATH. Session A changes
+// End to end, the gate that asks a person: a real server, real session workers, the test model and Fallow on PATH. Session A changes
 // the contract of `quoteRefund`; session B is about to edit a file that uses it.
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
@@ -9,38 +9,6 @@ let scene: Scene | undefined;
 afterEach(async () => {
 	await scene?.close();
 	scene = undefined;
-});
-
-it("tell: the gate tells the agent the new contract one time, then the edit goes and the crossing is aligned", async () => {
-	scene = await Scene.start({ gate: "tell" });
-	const { a, ms } = await changeContract(scene);
-	console.log(`MEASURE change to board: ${Math.round(ms)} ms after the write ended`);
-	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, EDIT_DIALOG_NEW, "Done."]);
-	await scene.send(b);
-	const view = await scene.said(b, "Done.");
-	const [first, second] = toolResults(view);
-	assert.match(
-		first!,
-		/Tool call blocked: Fallow Commons: session A "Partial refunds" changed the contract of `quoteRefund`/,
-	);
-	assert.match(first!, /Before: quoteRefund\(booking: Booking\): Quote/);
-	assert.match(first!, /After: {2}quoteRefund\(booking: Booking, legs: readonly LegId\[\]\): Quote/);
-	assert.doesNotMatch(second!, /blocked/, "told one time, then passed");
-	assert.match(dialog(scene), /booking\.legs\.map/);
-	const board = await scene.boardWhen(
-		(now) => now.crossings.some((row) => row.state.kind === "aligned"),
-		"the aligned crossing",
-	);
-	const [crossing] = board.crossings;
-	assert.equal(crossing!.changer.session, a);
-	assert.equal(crossing!.consumer.session, b);
-	assert.equal(crossing!.file, DIALOG);
-	const order = board.strips.filter((strip) => strip.bay === "clear").sort((x, y) => x.order! - y.order!);
-	assert.deepEqual(
-		order.map((strip) => strip.who.session),
-		[a, b],
-		"A lands before B",
-	);
 });
 
 it("ask: a person adopts their contract; the agent rewrites the call; the crossing is aligned", async () => {

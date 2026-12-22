@@ -1,7 +1,8 @@
 // The scene, for the end-to-end tests and the demo script: a real server with real session workers and the test model,
-// the harbourline repository in a temporary folder, the stand-in Fallow on PATH, a project with a Commons, and its
+// the harbourline repository in a temporary folder, Fallow on PATH (the stand-in, or the one of FALLOW_BIN), a project with a Commons, and its
 // sessions. Each step waits on live state, never on a fixed sleep.
 
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,7 +26,8 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
-import { makeThing, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
+import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	callAnswer,
@@ -40,7 +42,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { BoardKind } from "../contract.ts";
-import { installStandin, prepareRepository } from "../demo/setup.ts";
+import { installFallow, prepareRepository } from "../demo/setup.ts";
 import type { Board, GateMode } from "../model/schemas.ts";
 import { pluginFolder } from "./plugin-folder.ts";
 
@@ -51,6 +53,12 @@ export type SceneOptions = {
 	readonly gate: GateMode;
 	readonly fallow?: FallowKind;
 	readonly privateSessions?: boolean;
+};
+
+export type SessionOptions = {
+	readonly private?: boolean;
+	/** Where it works; left out: the project's folder. */
+	readonly folder?: string;
 };
 
 const PATH = process.env.PATH ?? "";
@@ -77,7 +85,8 @@ export class Scene {
 		this.folder = ids.folder(folder);
 		const fallow = options.fallow ?? "delta";
 		// The machine's commands run in this process's environment: the stand-in goes first on PATH.
-		process.env.PATH = fallow === "none" ? PATH : `${installStandin(join(this.#temp, "bin"))}:${PATH}`;
+		const real = fallow === "delta" ? process.env.FALLOW_BIN : undefined;
+		process.env.PATH = fallow === "none" ? PATH : `${installFallow(join(this.#temp, "bin"), real)}:${PATH}`;
 		if (fallow === "unsupported") process.env.FALLOW_STANDIN = "unsupported";
 		else delete process.env.FALLOW_STANDIN;
 		this.#plugin = pluginFolder();
@@ -113,16 +122,35 @@ export class Scene {
 	}
 
 	/** A session in the project whose agent follows `script`. */
-	async session(name: string, script: readonly string[], options: { private?: boolean } = {}): Promise<SessionId> {
-		const session = await this.#session(name, script);
-		if (options.private === true)
-			await this.as(async (ctx) =>
-				withTicks(await ctx.get(Workspace, { workspace: session }), "share")!.setPrivate({ private: true }, ctx),
-			);
+	async session(name: string, script: readonly string[], options: SessionOptions = {}): Promise<SessionId> {
+		const session = await this.#session(name, script, options.folder);
+		if (options.private === true) await this.makePrivate(session);
 		return session;
 	}
 
-	async #session(name: string, script: readonly string[]): Promise<SessionId> {
+	async makePrivate(session: SessionId): Promise<void> {
+		await this.as(async (ctx) =>
+			withTicks(await ctx.get(Workspace, { workspace: session }), "share")!.setPrivate({ private: true }, ctx),
+		);
+	}
+
+	async archive(session: SessionId): Promise<void> {
+		await this.as(async (ctx) =>
+			withTicks(await ctx.get(Workspace, { workspace: this.home }), "move")!.archiveWorkspace(
+				{ workspace: session, archived: true },
+				ctx,
+			),
+		);
+	}
+
+	/** A second work tree of the repository, on a branch of its own. */
+	workTree(name: string): string {
+		const folder = join(this.#temp, name);
+		execFileSync("git", ["worktree", "add", "--quiet", "-b", name, folder], { cwd: this.folder });
+		return folder;
+	}
+
+	async #session(name: string, script: readonly string[], folder?: string): Promise<SessionId> {
 		const provider = await testModelProvider(
 			this.t,
 			{ workspace: this.home, by: this.owner, script, name: `Model ${name}` },
@@ -132,10 +160,15 @@ export class Scene {
 		return this.asServer(async (ctx) => {
 			const things = await ctx.get(Things, {});
 			const by = { kind: "person", person: this.owner.person } as const;
+			const machine = (await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value as MachineId;
+			const at =
+				folder === undefined
+					? {}
+					: { location: { kind: "folder", location: { machine, folder: ids.folder(folder) } } as const };
 			const made = await makeWorkspace(
 				things,
 				SessionWorkspace,
-				{ workspace: this.home, name, input: { model }, by },
+				{ workspace: this.home, name, input: { model, ...at }, by },
 				ctx,
 			);
 			return sessionOf(made.workspace);
@@ -287,8 +320,8 @@ export const EDIT_DIALOG_NEW = callAnswer("edit", {
 /** The file that session B edits: it uses `quoteRefund`. */
 export const DIALOG = "apps/web/src/account/refund-dialog.tsx";
 
-export function dialog(scene: Scene): string {
-	return readFileSync(join(scene.folder, DIALOG), "utf8");
+export function dialog(scene: Scene, folder: string = scene.folder): string {
+	return readFileSync(join(folder, DIALOG), "utf8");
 }
 
 /** Session A changes the contract; answers when the board shows the change, and how long that took after the write. */
