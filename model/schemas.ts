@@ -46,6 +46,10 @@ export const Change = obj({
 	line: union([int(), nul()]),
 	consumers: arr(str()),
 	status: oneOf("changed", "added", "removed", "incomplete"),
+	/** Why Fallow cannot tell (`incomplete`); else `null`. */
+	reason: union([str(), nul()]),
+	/** The session that made it: the last one to edit the file before the change was seen. `null`: none did. */
+	by: union([str(), nul()]),
 });
 export type Change = Static<typeof Change>;
 
@@ -64,6 +68,8 @@ export type RunStatus = Static<typeof RunStatus>;
 export const Root = obj({
 	machine: str(),
 	root: str(),
+	/** The git folder that all work trees of the repository share: two roots with the same one are one repository. */
+	repository: str(),
 	status: RunStatus,
 	/** The workspaces (packages) of the project, relative to the root. */
 	packages: arr(str()),
@@ -119,8 +125,9 @@ export const CrossingRow = obj({
 	before: union([str(), nul()]),
 	after: union([str(), nul()]),
 	line: union([int(), nul()]),
-	/** The other files in the reach of the change. */
+	/** Some of the other files in the reach of the change, and how many there are. */
 	others: arr(str()),
+	othersCount: int({ min: 0 }),
 	state: CrossingState,
 	/** The conversations of the consumer that the gate told already: it tells each one time. */
 	told: arr(str()),
@@ -187,6 +194,7 @@ export const CrossingView = obj({
 	before: union([str(), nul()]),
 	after: union([str(), nul()]),
 	others: arr(str()),
+	othersCount: int({ min: 0 }),
 	state: CrossingState,
 	since: num(),
 	stale: bool(),
@@ -202,31 +210,36 @@ export const BoardStatus = obj({
 });
 export type BoardStatus = Static<typeof BoardStatus>;
 
+/** A change that Fallow cannot tell: shown quietly, it never holds an edit. */
+export const Unclear = obj({ file: str(), export: str(), reason: union([str(), nul()]) });
+export type Unclear = Static<typeof Unclear>;
+
 export const Board = obj({
 	status: BoardStatus,
 	gate: GateMode,
 	packages: arr(str()),
 	strips: arr(Strip),
 	crossings: arr(CrossingView),
-	/** Contract changes that Fallow could not fully read (status `incomplete`), as `file:export`. */
-	incomplete: arr(str()),
+	unclear: arr(Unclear),
+	unclearCount: int({ min: 0 }),
 });
 export type Board = Static<typeof Board>;
 
-// What the agents' gate reads: the index. A lookup is one pass over the entries of one file.
+// What the agents' gate reads: the index. A lookup is one pass over the changes of the call's repository.
 
-export const IndexEntry = obj({
-	/** The consumer file: a path relative to the root. */
-	file: str(),
+/** One breaking change: another session's edit of a file in `consumers` crosses it. */
+export const IndexChange = obj({
+	repository: str(),
 	changer: SessionView,
 	export: str(),
 	changedFile: union([str(), nul()]),
 	before: union([str(), nul()]),
+	/** `null`: the export is gone, or the session is Private (its `name` is `null`). */
 	after: union([str(), nul()]),
 	line: union([int(), nul()]),
-	others: arr(str()),
+	consumers: arr(str()),
 });
-export type IndexEntry = Static<typeof IndexEntry>;
+export type IndexChange = Static<typeof IndexChange>;
 
 export const IndexCrossing = obj({
 	id: str(),
@@ -243,8 +256,8 @@ export const GateIndex = obj({
 	mode: GateMode,
 	/** Whether Fallow gives a contract delta here; without one the gate passes every call. */
 	supported: bool(),
-	roots: arr(obj({ machine: str(), root: str() })),
-	entries: arr(IndexEntry),
+	roots: arr(obj({ machine: str(), root: str(), repository: str() })),
+	changes: arr(IndexChange),
 	crossings: arr(IndexCrossing),
 });
 export type GateIndex = Static<typeof GateIndex>;

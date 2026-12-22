@@ -19,6 +19,7 @@ export type Claim = {
 	readonly tool: string;
 	readonly machine: string;
 	readonly root: string;
+	readonly repository: string;
 	readonly file: string;
 	readonly at: number;
 };
@@ -40,8 +41,11 @@ export function claim(store: Store, claim: Claim): Store {
 	const before = store.sessions[claim.session];
 	let letters = store.letters;
 	const letter = before?.letter ?? letterOf(letters++);
+	// A session works in one repository at a time: in another one its claim starts again.
+	const root: Root = store.roots[key] ?? newRoot(claim.machine, claim.root, claim.repository);
+	const same = before !== undefined && repositoryOf(store, before.root) === repositoryKey(root);
 	const files = {
-		...(before?.files ?? {}),
+		...(same ? before.files : {}),
 		[claim.file]: { tool: claim.tool, at: claim.at, conversation: claim.conversation },
 	};
 	const session: SessionRow = {
@@ -52,7 +56,6 @@ export function claim(store: Store, claim: Claim): Store {
 		root: key,
 		files: capped(files),
 	};
-	const root: Root = store.roots[key] ?? newRoot(claim.machine, claim.root);
 	const crossings = { ...store.crossings };
 	for (const [id, row] of Object.entries(store.crossings))
 		if (row.consumer === claim.session && row.file === claim.file)
@@ -71,10 +74,25 @@ function capped(files: SessionRow["files"]): SessionRow["files"] {
 	return Object.fromEntries(entries.sort((a, b) => b[1].at - a[1].at).slice(0, CLAIM_MAX));
 }
 
-export function newRoot(machine: string, root: string): Root {
+/** The other files in the reach of a change that a crossing keeps by name. */
+export const OTHERS_MAX = 5;
+
+/** The key of a root's repository: its machine and its shared git folder. */
+export function repositoryKey(root: Pick<Root, "machine" | "repository">): string {
+	return `${root.machine}:${root.repository}`;
+}
+
+/** The repository of the root with key `root`; `undefined`: none known. */
+function repositoryOf(store: Store, root: string | null): string | undefined {
+	const row = root === null ? undefined : store.roots[root];
+	return row === undefined ? undefined : repositoryKey(row);
+}
+
+export function newRoot(machine: string, root: string, repository: string): Root {
 	return {
 		machine,
 		root,
+		repository,
 		status: { kind: "idle" },
 		packages: [],
 		changes: [],
@@ -138,7 +156,11 @@ export function ran(store: Store, key: string, outcome: RunOutcome, startedAt: n
 		...root,
 		status: { kind: "ok", version: outcome.version, complete: outcome.complete },
 		packages: [...outcome.packages],
-		changes: outcome.changes.map((change) => ({ ...change, consumers: [...change.consumers] })),
+		changes: outcome.changes.map((change) => ({
+			...change,
+			consumers: [...change.consumers],
+			by: makerOf(store, key, root.changes, change, startedAt),
+		})),
 		runningSince: null,
 		ranAt: at,
 		dirtySince,
@@ -151,16 +173,42 @@ function rootOfCrossing(store: Store, row: CrossingRow): string | null {
 	return store.sessions[row.changer]?.root ?? null;
 }
 
-/** The changes that a session made: those of its root whose file it claims. Only `changed` and `removed` break callers. */
-export function changesOf(store: Store, session: string): readonly Change[] {
-	const row = store.sessions[session];
-	if (row === undefined || row.root === null) return [];
-	const root = store.roots[row.root];
-	if (root === undefined) return [];
-	return root.changes.filter((change) => change.file in row.files);
+/**
+ * The session that made `change` in root `key`. A change seen before keeps its maker: a later body edit of the same
+ * file by another session makes no change. A new one is of the last session that edited the file before the run.
+ */
+function makerOf(
+	store: Store,
+	key: string,
+	seen: readonly Change[],
+	change: ContractChange,
+	startedAt: number,
+): string | null {
+	const old = seen.find((one) => one.file === change.file && one.export === change.export);
+	if (
+		old?.by != null &&
+		old.by in store.sessions &&
+		old.status === change.status &&
+		old.before === change.before &&
+		old.after === change.after
+	)
+		return old.by;
+	let best: { session: string; at: number } | undefined;
+	for (const [session, row] of Object.entries(store.sessions)) {
+		const at = row.root === key ? row.files[change.file]?.at : undefined;
+		if (at !== undefined && at <= startedAt && (best === undefined || at > best.at)) best = { session, at };
+	}
+	return best?.session ?? null;
 }
 
-/** Whether `change` can break a consumer. */
+/** The changes that a session made. */
+export function changesOf(store: Store, session: string): readonly Change[] {
+	const row = store.sessions[session];
+	const root = row?.root == null ? undefined : store.roots[row.root];
+	return root?.changes.filter((change) => change.by === session) ?? [];
+}
+
+/** Whether `change` can break a consumer. An `incomplete` one never counts: Fallow cannot tell. */
 export function breaking(change: Change): boolean {
 	return change.status === "changed" || change.status === "removed";
 }
@@ -184,6 +232,9 @@ export function crossingsOf(store: Store, at: number): Store["crossings"] {
 	for (const { changer, change } of live.values())
 		for (const [consumer, row] of Object.entries(store.sessions)) {
 			if (consumer === changer) continue;
+			// Two sessions can work in two work trees of one repository; two repositories never cross.
+			const here = repositoryOf(store, row.root);
+			if (here === undefined || here !== repositoryOf(store, store.sessions[changer]?.root ?? null)) continue;
 			for (const file of change.consumers) {
 				if (!(file in row.files)) continue;
 				const id = crossingId(changer, consumer, file, change.export);
@@ -216,6 +267,15 @@ function rowOf(
 		at,
 	}: { changer: string; consumer: string; file: string; change: Change; at: number },
 ): CrossingRow {
+	const others = change.consumers.filter((other) => other !== file);
+	// The contract changed again after a decision: the decision was about another contract, so the crossing opens again.
+	// A card that a person has open now stays as it is.
+	const again =
+		old !== undefined &&
+		(old.before !== change.before || old.after !== change.after) &&
+		old.state.kind !== "held" &&
+		old.state.kind !== "asked";
+	const kept = again ? undefined : old;
 	return {
 		id: crossingId(changer, consumer, file, change.export),
 		changer,
@@ -226,10 +286,11 @@ function rowOf(
 		before: change.before,
 		after: change.after,
 		line: change.line,
-		others: change.consumers.filter((other) => other !== file),
-		state: old?.state ?? { kind: "open" },
-		told: old?.told ?? [],
-		since: old?.since ?? at,
+		others: others.slice(0, OTHERS_MAX),
+		othersCount: others.length,
+		state: kept?.state ?? { kind: "open" },
+		told: kept?.told ?? [],
+		since: kept?.since ?? at,
 		stale: false,
 	};
 }
@@ -278,6 +339,9 @@ export function ensureCrossing(
 	const id = crossingId(args.changer, args.consumer.session, args.file, args.export);
 	const existing = store.crossings[id];
 	if (existing !== undefined) return { store, row: existing };
+	const here = store.roots[rootKey(args.consumer.machine, args.consumer.root)];
+	if (here === undefined || repositoryKey(here) !== repositoryOf(store, store.sessions[args.changer]?.root ?? null))
+		return { store, row: undefined };
 	const change = changesOf(store, args.changer).find(
 		(one) => breaking(one) && one.export === args.export && one.consumers.includes(args.file),
 	);

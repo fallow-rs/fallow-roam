@@ -2,17 +2,28 @@
 // order, the privacy of Private sessions, and the gate's decision (hold one time per conversation, else pass).
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { ContractChange } from "../fallow/contract-source.ts";
 import { boardOf, indexOf, landingOrder } from "../model/board.ts";
 import { step } from "../model/crossing.ts";
 import { briefFor, decide } from "../model/gate.ts";
 import { normalize, repoPath, rootKey } from "../model/paths.ts";
-import { type Change, DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
-import { claim, crossingEvent, crossingsOf, ensureCrossing, forget, letterOf, ran, started } from "../model/store.ts";
+import { DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
+import {
+	changesOf,
+	claim,
+	crossingEvent,
+	crossingsOf,
+	ensureCrossing,
+	forget,
+	letterOf,
+	ran,
+	started,
+} from "../model/store.ts";
 
 const ROOT = "/work/harbourline";
 const KEY = rootKey("m1", ROOT);
 const PACKAGES = ["apps/api", "apps/web", "packages/fares", "packages/manifest", "packages/payments", "packages/ui"];
-const CHANGE: Change = {
+const CHANGE: ContractChange = {
 	file: "packages/payments/src/refund.ts",
 	export: "quoteRefund",
 	before: "quoteRefund(booking: Booking): Quote",
@@ -20,9 +31,25 @@ const CHANGE: Change = {
 	line: 7,
 	consumers: ["apps/api/src/routes/refunds.ts", "apps/web/src/account/refund-dialog.tsx"],
 	status: "changed",
+	reason: null,
 };
 
-function claimed(store: Store, session: string, file: string, at = 1, extra: { private?: boolean } = {}): Store {
+/** Session B is about to edit the refund dialog. */
+const DIALOG_CALL = {
+	session: "sb",
+	conversation: "1",
+	machine: "m1",
+	folder: ROOT,
+	path: "apps/web/src/account/refund-dialog.tsx",
+};
+
+function claimed(
+	store: Store,
+	session: string,
+	file: string,
+	at = 1,
+	extra: { private?: boolean; root?: string; repository?: string } = {},
+): Store {
 	return claim(store, {
 		session,
 		name: session === "sa" ? "Refund partial sailings" : session === "sb" ? "Cancel flow on mobile web" : "Other",
@@ -31,13 +58,14 @@ function claimed(store: Store, session: string, file: string, at = 1, extra: { p
 		conversation: "1",
 		tool: "edit",
 		machine: "m1",
-		root: ROOT,
+		root: extra.root ?? ROOT,
+		repository: extra.repository ?? `${ROOT}/.git`,
 		file,
 		at,
 	});
 }
 
-function delta(store: Store, changes: readonly Change[], at = 10): Store {
+function delta(store: Store, changes: readonly ContractChange[], at = 10): Store {
 	return ran(
 		started(store, KEY, at - 1),
 		KEY,
@@ -129,7 +157,7 @@ describe("claims and runs", () => {
 	});
 
 	it("raises no crossing for an added export or a body-only edit", () => {
-		const added: Change = { ...CHANGE, status: "added", before: null };
+		const added: ContractChange = { ...CHANGE, status: "added", before: null };
 		let store = claimed(scene(), "sb", "apps/web/src/account/refund-dialog.tsx", 11);
 		assert.deepEqual(delta(store, [added], 20).crossings, {});
 		store = claimed(store, "sb", "apps/api/src/routes/refunds.ts", 12);
@@ -166,6 +194,42 @@ describe("claims and runs", () => {
 			15,
 		);
 		assert.equal(none.row, undefined, "a file outside the reach");
+	});
+
+	it("gives a change to the session that made it, not to a later body edit of the same file", () => {
+		let store = claimed(scene(), "sb", CHANGE.file, 11);
+		store = delta(store, [CHANGE], 20);
+		assert.deepEqual(
+			["sa", "sb"].map((session) => changesOf(store, session).length),
+			[1, 0],
+		);
+		const again = { ...CHANGE, after: "quoteRefund(booking: Booking, legs: LegId[], at: Date): Quote" };
+		store = delta(store, [again], 30);
+		assert.deepEqual(
+			["sa", "sb"].map((session) => changesOf(store, session).length),
+			[0, 1],
+			"a new contract is of the last session that edited the file",
+		);
+	});
+
+	it("crosses two work trees of one repository, and never two repositories", () => {
+		const dialog = CHANGE.consumers[1]!;
+		const tree = claimed(scene(), "sb", dialog, 11, { root: "/work/tree-b" });
+		assert.equal(Object.keys(delta(tree, [CHANGE], 20).crossings).length, 1);
+		const other = claimed(scene(), "sb", dialog, 11, { root: "/work/other", repository: "/work/other/.git" });
+		assert.deepEqual(delta(other, [CHANGE], 20).crossings, {});
+		assert.deepEqual(Object.keys(other.sessions.sb!.files), [dialog], "its claim starts again there");
+	});
+
+	it("opens an aligned crossing again when the contract changes again", () => {
+		let store = delta(claimed(scene(), "sb", CHANGE.consumers[1]!, 11), [CHANGE], 20);
+		const id = Object.keys(store.crossings)[0]!;
+		store = crossingEvent(store, id, { kind: "tell" }, "1");
+		store = claimed(store, "sb", CHANGE.consumers[1]!, 25);
+		assert.equal(store.crossings[id]?.state.kind, "aligned");
+		store = claimed(store, "sa", CHANGE.file, 26);
+		store = delta(store, [{ ...CHANGE, after: "quoteRefund(id: string): Quote" }], 30);
+		assert.deepEqual([store.crossings[id]?.state.kind, store.crossings[id]?.told], ["open", []]);
 	});
 
 	it("forgets a session and its crossings", () => {
@@ -243,25 +307,38 @@ describe("the board", () => {
 			[crossing.changedFile, crossing.before, crossing.after, crossing.export],
 			[null, null, null, ""],
 		);
-		const entry = indexOf(store, DEFAULT_SETTINGS).entries.find(
-			(one) => one.file === "apps/web/src/account/refund-dialog.tsx",
-		);
-		assert.deepEqual(
-			[entry?.before, entry?.after, entry?.changedFile, entry?.changer.name],
-			[null, null, null, null],
-		);
-		assert.match(briefFor(entry!, "x.tsx", "tell"), /private/);
+		assert.doesNotMatch(crossing.id, /refund/i, "the id says nothing");
+		const decision = decide(indexOf(store, DEFAULT_SETTINGS), DIALOG_CALL);
+		assert.equal(decision.kind, "hold");
+		if (decision.kind !== "hold") return;
+		const { entry } = decision;
+		assert.deepEqual([entry.before, entry.after, entry.changedFile, entry.changer.name], [null, null, null, null]);
+		const text = briefFor(entry, "x.tsx", "tell");
+		assert.match(text, /a private session/);
+		assert.doesNotMatch(text, /quoteRefund|refund\.ts/);
+	});
+
+	it("lists what Fallow cannot tell quietly, never for a Private session, and holds nothing for it", () => {
+		const unclear: ContractChange = {
+			...CHANGE,
+			status: "incomplete",
+			before: null,
+			after: null,
+			reason: "inferred_return_type",
+		};
+		let store = claimed(EMPTY_STORE, "sa", CHANGE.file, 1);
+		store = delta(claimed(store, "sb", CHANGE.consumers[1]!, 2), [unclear]);
+		const board = boardOf(store, DEFAULT_SETTINGS);
+		assert.deepEqual(board.unclear, [{ file: CHANGE.file, export: "quoteRefund", reason: "inferred_return_type" }]);
+		assert.deepEqual(board.crossings, []);
+		assert.equal(decide(indexOf(store, DEFAULT_SETTINGS), DIALOG_CALL).kind, "pass");
+		const hidden = delta(claimed(EMPTY_STORE, "sa", CHANGE.file, 1, { private: true }), [unclear]);
+		assert.deepEqual(boardOf(hidden, DEFAULT_SETTINGS).unclear, []);
 	});
 });
 
 describe("the gate", () => {
-	const call = {
-		session: "sb",
-		conversation: "1",
-		machine: "m1",
-		folder: ROOT,
-		path: "apps/web/src/account/refund-dialog.tsx",
-	};
+	const call = DIALOG_CALL;
 
 	it("holds a call on a file in another session's reach", () => {
 		const decision = decide(indexOf(scene(), { ...DEFAULT_SETTINGS, gate: "ask" }), call);
@@ -307,5 +384,16 @@ describe("the gate", () => {
 		assert.match(text, /session A "Refund partial sailings" changed the contract of `quoteRefund`/);
 		assert.match(text, /After: {2}quoteRefund\(booking: Booking, legs: LegId\[\]\): Quote/);
 		assert.match(text, /adopt their contract/);
+	});
+
+	it("holds an edit that uses a removed export, and says that it is gone", () => {
+		const store = delta(scene(), [{ ...CHANGE, status: "removed", after: null }], 20);
+		const decision = decide(indexOf(store, DEFAULT_SETTINGS), call);
+		assert.equal(decision.kind, "hold");
+		if (decision.kind !== "hold") return;
+		const text = briefFor(decision.entry, decision.file, "tell");
+		assert.match(text, /removed `quoteRefund`/);
+		assert.match(text, /does not use the export/);
+		assert.doesNotMatch(text, /private/);
 	});
 });

@@ -14,7 +14,6 @@ import {
 	type JsonValue,
 	nul,
 	obj,
-	type Static,
 	str,
 	union,
 	withTicks,
@@ -34,6 +33,7 @@ import {
 	againWhen,
 	answered,
 	defineTool,
+	type HarnessTool,
 	type HeldThing,
 	SessionHarness,
 	thingHarness,
@@ -48,9 +48,9 @@ import {
 	type Report,
 	Rules,
 } from "./contract.ts";
-import { briefFor, decide } from "./model/gate.ts";
-import type { IndexEntry, Person } from "./model/schemas.ts";
-import { TOOL_NAMES, type ToolName } from "./model/schemas.ts";
+import { briefFor, decide, type IndexEntry } from "./model/gate.ts";
+import { rootOf } from "./model/paths.ts";
+import { type GateIndex, type Person, TOOL_NAMES, type ToolName } from "./model/schemas.ts";
 import { crossingId } from "./model/store.ts";
 import { commonsPlugin } from "./plugin.ts";
 
@@ -80,6 +80,26 @@ const ASKED_UNTIL = commonsPlugin.id("asked-until");
 
 type Held = HeldThing<typeof BoardKind>;
 
+/**
+ * The index's roots, with the root of `place` when the index has none: a session's first edit in a work tree of its
+ * own. The server reads it one time for each folder; a later call finds it here.
+ */
+async function rootsFor(env: Env, index: GateIndex, place: Place, context: Context): Promise<GateIndex["roots"]> {
+	if (rootOf(index.roots, place.machine, place.folder) !== undefined) return index.roots;
+	const key = `${place.machine}\n${place.folder}`;
+	let found = env.roots.get(key);
+	if (found === undefined) {
+		const work = workOf(env.held);
+		if (work === undefined) return index.roots;
+		found = await within(
+			chord((ctx) => work.visit(place, ctx), context),
+			REPORT_MS,
+		);
+		if (found !== undefined) env.roots.set(key, found);
+	}
+	return found == null ? index.roots : [...index.roots, found];
+}
+
 /** The card that a call waits on, kept in the call's task across wakes. */
 type Stage = { readonly request: string; readonly hold: Hold };
 
@@ -99,8 +119,10 @@ type Env = {
 	readonly who: () => { readonly name: string; readonly private: boolean };
 	readonly person: () => Person | null;
 	readonly remember: (person: Person) => void;
-	/** The crossings the gate told in this worker, by `conversation|changer|file|export`. */
+	/** The crossings the gate told in this worker (`toldKey`). */
 	readonly told: Set<string>;
+	/** The repository of each folder the server was asked about, by `machine\nfolder`; `null`: none. */
+	readonly roots: Map<string, GateIndex["roots"][number] | null>;
 };
 
 type Place = { readonly machine: string; readonly folder: string };
@@ -111,6 +133,7 @@ export default defineFacet((host) => {
 		const harness = self.registry(SessionHarness);
 		let person: Person | null = null;
 		const told = new Set<string>();
+		const roots: Env["roots"] = new Map();
 		thingHarness(self, BoardKind, (things, objects) => {
 			const nearest = things.at(-1);
 			const work = nearest === undefined ? undefined : withTicks(nearest.ref, "work");
@@ -135,6 +158,7 @@ export default defineFacet((host) => {
 					person = one;
 				},
 				told,
+				roots,
 			};
 			const switches = work.settings.value.tools;
 			return {
@@ -181,8 +205,9 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined
 	}
 }
 
+/** What was told: the contract is part of it, so a contract that changes again is told again. */
 function toldKey(conversation: string, entry: IndexEntry, file: string): string {
-	return [conversation, entry.changer.session, file, entry.export].join("|");
+	return [conversation, entry.changer.session, file, entry.export, entry.before, entry.after].join("|");
 }
 
 /** The gate before `edit` and `write`. */
@@ -220,14 +245,16 @@ async function decideCall(env: Env, call: GateCall, api: GateApi, context: Conte
 	const conversation = String(api.conversationId);
 	const place = await env.location(conversationKey(api.conversationId), context);
 	if (place === undefined) return undefined;
-	const decision = decide(index, { session: env.session, conversation, ...place, path });
+	if (index.changes.length === 0) return undefined;
+	const roots = await rootsFor(env, index, place, context);
+	const decision = decide({ ...index, roots }, { session: env.session, conversation, ...place, path });
 	if (decision.kind === "pass") return undefined;
 	if (env.told.has(toldKey(conversation, decision.entry, decision.file))) return undefined;
 	const hold: Hold = { file: decision.file, root: decision.root, machine: place.machine, entry: decision.entry };
 	const hidden = decision.entry.changer.name === null;
 	if (index.mode === "tell" || hidden) {
 		await tell(env, hold, conversation, { kind: "tell" }, context);
-		return { block: briefFor(decision.entry, decision.file, hidden ? "private" : "tell") };
+		return { block: briefFor(decision.entry, decision.file, "tell") };
 	}
 	// "ask": the card, raised from this call; the call sleeps until a person answers it.
 	const gated = { conversationId: api.conversationId, callId: call.id, taskId: api.taskId };
@@ -246,7 +273,7 @@ async function decideCall(env: Env, call: GateCall, api: GateApi, context: Conte
 				line: decision.entry.line,
 				before: decision.entry.before,
 				after: decision.entry.after,
-				others: decision.entry.others.length,
+				others: decision.entry.othersCount,
 				call: { tool: call.name, file: decision.file, excerpt: excerptOf(call) },
 				askable: decision.entry.changer.person !== null,
 			},
@@ -451,26 +478,21 @@ function reachTool(env: Env) {
 			const work = workOf(env.held);
 			if (work === undefined) return answered({ note: "Fallow Commons is not available here now.", changes: [] });
 			const index = work.index.value;
-			const changes = new Map<string, Static<typeof ReachRow>>();
-			for (const entry of index.entries) {
-				if (entry.changer.session !== env.session) continue;
-				const key = `${entry.changedFile}|${entry.export}`;
-				const row = changes.get(key) ?? {
-					export: entry.export,
-					file: entry.changedFile,
-					before: entry.before,
-					after: entry.after,
-					consumers: [],
-				};
-				row.consumers.push(entry.file);
-				changes.set(key, row);
-			}
+			const changes = index.changes
+				.filter((change) => change.changer.session === env.session)
+				.map((change) => ({
+					export: change.export,
+					file: change.changedFile,
+					before: change.before,
+					after: change.after,
+					consumers: [...change.consumers],
+				}));
 			const note = !index.supported
 				? UNSUPPORTED_NOTE
-				: changes.size === 0
+				: changes.length === 0
 					? "Your session changed no export that other code uses."
 					: "";
-			return answered({ note, changes: [...changes.values()] });
+			return answered({ note, changes });
 		},
 	});
 }
@@ -557,9 +579,9 @@ function briefTool(env: Env) {
 	});
 }
 
-const TOOLS: Record<ToolName, (env: Env) => ReturnType<typeof reachTool>> = {
+const TOOLS: Record<ToolName, (env: Env) => HarnessTool> = {
 	reach: reachTool,
-	crossings: crossingsTool as never,
-	rules: rulesTool as never,
-	brief: briefTool as never,
+	crossings: crossingsTool,
+	rules: rulesTool,
+	brief: briefTool,
 };

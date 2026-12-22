@@ -112,6 +112,9 @@ export type Rules = Static<typeof Rules>;
 const WhereFields = { machine: str({ max: 200 }), folder: str({ max: 4096 }) };
 export const Where = obj(WhereFields);
 
+/** The repository of a folder: its root and the key its work trees share; `null`: none, or it can't be read now. */
+export const Place = union([obj({ machine: str(), root: str(), repository: str() }), nul()]);
+
 /** One contract change, for an agent tool. */
 export const ChangeRow = obj({
 	file: str(),
@@ -121,6 +124,8 @@ export const ChangeRow = obj({
 	after: union([str(), nul()]),
 	line: union([int(), nul()]),
 	consumers: arr(str()),
+	/** Why Fallow cannot tell (`incomplete`); else `null`. */
+	reason: union([str(), nul()]),
 });
 
 /** Fallow's brief of the working tree, in short. */
@@ -149,6 +154,7 @@ export const BoardKind = commonsPlugin.thing("board", {
 		setPrivateSessions: method(obj({ on: bool() })),
 		switchTool: method(obj({ tool: ToolName, on: bool() })),
 		refresh: method(obj({})),
+		visit: method(Where, Place),
 		report: method(Report),
 		cross: method(Cross, Crossed),
 		rules: method(obj({ ...WhereFields, files: arr(str({ max: 4096 }), { max: 20 }) }), Rules),
@@ -159,7 +165,7 @@ export const BoardKind = commonsPlugin.thing("board", {
 		work: {
 			label: messages.message("tickWork"),
 			for: "agents",
-			gives: ["read", "index", "report", "cross", "rules", "brief"],
+			gives: ["read", "index", "visit", "report", "cross", "rules", "brief"],
 			atLeast: participant,
 		},
 		configure: {

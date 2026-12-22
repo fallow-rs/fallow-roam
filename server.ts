@@ -18,7 +18,9 @@ import {
 	str,
 	type ThingId,
 	untilAborted,
+	Workspace,
 	type WorkspaceId,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
@@ -38,6 +40,7 @@ import {
 	Cross,
 	Crossed,
 	CrossingRequest,
+	Place,
 	Report,
 	type Rules,
 	Rules as RulesSchema,
@@ -45,10 +48,14 @@ import {
 } from "./contract.ts";
 import {
 	type BriefSummary,
+	type ContractReport,
+	filesToScope,
+	readBrief,
 	readBriefSummary,
 	readGuard,
 	readVersion,
 	readWorkspaces,
+	withScoped,
 } from "./fallow/contract-source.ts";
 import { RootQueue } from "./fallow/queue.ts";
 import {
@@ -57,6 +64,7 @@ import {
 	RUN_TIMEOUT_MS,
 	type RunResult,
 	run,
+	runScoped,
 	SMALL_LIMIT,
 	SMALL_TIMEOUT_MS,
 } from "./fallow/runner.ts";
@@ -73,12 +81,16 @@ import {
 	newRoot,
 	type RunOutcome,
 	ran,
+	repositoryKey,
 	type SessionInfo,
 	started,
 } from "./model/store.ts";
 import { commonsPlugin } from "./plugin.ts";
 
 type BoardId = IdOf<typeof BoardKind>;
+
+/** A folder's work tree root, and the git folder that all work trees of its repository share. */
+type Repository = { readonly root: string; readonly repository: string };
 
 /** The settings of each Commons. */
 export const SettingsValue = commonsPlugin.thingValue(BoardKind, "settings", {
@@ -110,6 +122,7 @@ export const Engine = commonsPlugin.local("engine", {
 	version: 1,
 	params: { thing: str() },
 	members: {
+		visit: method(obj({ ...SessionCall, where: Where }), Place),
 		claim: method(obj({ ...SessionCall, report: Report })),
 		cross: method(obj({ ...SessionCall, cross: Cross }), Crossed),
 		refresh: method(obj({})),
@@ -170,6 +183,11 @@ export default defineFacet((host, self) => {
 					await engine.refresh({}, ctx);
 					return null;
 				},
+				visit: async (where, ctx) => {
+					const session = agents();
+					if (!(await reaches(session, where.machine, ctx))) return null;
+					return engine.visit({ session, where }, ctx);
+				},
 				report: async (report, ctx) => {
 					const session = agents();
 					if (!(await reaches(session, report.machine, ctx))) return null;
@@ -203,6 +221,10 @@ export default defineFacet((host, self) => {
 	});
 });
 
+/** The most changed files whose consumers one run completes with a brief of their own. */
+const SCOPED_MAX = 8;
+
+const NO_REPOSITORY = "This folder is not in a git repository.";
 const UNREACHABLE = "The machine of this session can't be reached.";
 const UNREACHABLE_RULES: Rules = { run: "unreachable", message: UNREACHABLE, files: [] };
 
@@ -213,8 +235,8 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		const settings = SettingsValue.at(own, id);
 		const things = own.get(Things, {});
 		const keep = own.registry(MachineConnections);
-		/** The repository root of a folder on a machine (`machine\n folder`); `null`: no repository. */
-		const roots = new Map<string, string | null>();
+		/** The repository of a folder on a machine (`machine\nfolder`); `null`: none. */
+		const roots = new Map<string, Repository | null>();
 		/** The session whose machine a root's runs reach, by root key: the last one to claim or ask there. */
 		const vias = new Map<string, string>();
 		/** The last brief of each root. */
@@ -225,12 +247,15 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		const lanes = new Map<string, Promise<void>>();
 		/** The questions followed, by request: how to stop following. */
 		const following = new Map<string, () => void>();
+		/** The sessions followed (name, Private, archived), by session: how to stop following. */
+		const sessions = new Map<string, () => void>();
 		let live: Ctx<PiRoamPrincipal> | undefined;
 		const queue = new RootQueue((key) => runRoot(key));
 
 		own.onLive(async (ctx) => {
 			live = ctx;
 			followAsks(store.value.value);
+			followSessions(store.value.value);
 			try {
 				await untilAborted(ctx);
 			} catch {
@@ -238,13 +263,15 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			} finally {
 				live = undefined;
 				queue.close();
-				for (const stop of following.values()) stop();
+				for (const stop of [...following.values(), ...sessions.values()]) stop();
 				following.clear();
+				sessions.clear();
 				for (const key of [...waiters.keys()]) wake(key);
 			}
 		});
 		own.on(store.value, ({ value }) => {
 			followAsks(value);
+			followSessions(value);
 		});
 
 		const machineOf = (session: string, machine: string, ctx: Ctx<PiRoamPrincipal>) =>
@@ -271,8 +298,13 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			for (const resolve of list) resolve();
 		}
 
-		/** The repository root of `folder`: `git rev-parse --show-toplevel` there, kept. */
-		async function rootOf(at: MachineHost, machine: string, folder: string, ctx: Ctx<PiRoamPrincipal>) {
+		/** The repository of `folder` (one `git rev-parse` there, kept); `null`: none; `undefined`: git gave no answer. */
+		async function repositoryOf(
+			at: MachineHost,
+			machine: string,
+			folder: string,
+			ctx: Ctx<PiRoamPrincipal>,
+		): Promise<Repository | null | undefined> {
 			const cacheKey = `${machine}\n${folder}`;
 			const known = roots.get(cacheKey);
 			if (known !== undefined) return known;
@@ -282,16 +314,34 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				{ cwd: folder, limit: SMALL_LIMIT, timeout: SMALL_TIMEOUT_MS },
 				ctx,
 			);
-			const root =
-				result.kind === "ok" && result.stdout.trim() !== ""
-					? result.stdout.trim()
-					: result.kind === "failed" || result.kind === "not-installed"
-						? null
-						: undefined;
-			if (root === undefined) return null;
+			let found: Repository | null;
+			if (result.kind === "ok") {
+				const [root, repository] = result.stdout.split("\n").map((line) => line.trim());
+				if (root === undefined || root === "" || repository === undefined || repository === "") return undefined;
+				found = { root, repository };
+			} else if (result.kind === "failed" || result.kind === "not-installed") found = null;
+			else return undefined;
 			if (roots.size >= ROOTS_CACHED) roots.delete(roots.keys().next().value as string);
-			roots.set(cacheKey, root);
-			return root;
+			// A folder with no repository can get one: only a root is kept.
+			if (found !== null) roots.set(cacheKey, found);
+			return found;
+		}
+
+		/** Knows root `found` of `machine`, with no run asked. */
+		async function knowRoot(machine: string, found: Repository, ctx: Ctx<PiRoamPrincipal>): Promise<string> {
+			const key = rootKey(machine, found.root);
+			if (!(key in store.value.value.roots))
+				await store.update(
+					(current) =>
+						key in current.roots
+							? current
+							: {
+									...current,
+									roots: { ...current.roots, [key]: newRoot(machine, found.root, found.repository) },
+								},
+					ctx,
+				);
+			return key;
 		}
 
 		/** The session through which the runs of root `key` reach its machine. */
@@ -350,9 +400,9 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			if (brief.kind !== "ok") return { ...failureOf(brief), packages };
 			const json = parsed(brief.stdout);
 			if (json === undefined) return { ...failed("Fallow gave output that is not JSON.", ""), packages };
-			const summary = readBriefSummary(json);
-			briefs.set(key, summary);
-			const report = summary.report;
+			const first = readBriefSummary(json);
+			const report = await completed(first, at, root.root, base, key, ctx);
+			briefs.set(key, { ...first, report });
 			if (report.kind === "unsupported")
 				return {
 					kind: "status",
@@ -367,6 +417,98 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				changes: report.changes,
 				packages,
 			};
+		}
+
+		/** The report of `summary` with its consumer lists complete: one brief more for each changed file that needs it. */
+		async function completed(
+			summary: BriefSummary,
+			at: MachineHost,
+			root: string,
+			base: string,
+			key: string,
+			ctx: Ctx<PiRoamPrincipal>,
+		): Promise<ContractReport> {
+			// Only a change in a file that a session claims has a maker, so only that one can cross.
+			const claimed = new Set(
+				Object.values(store.value.value.sessions).flatMap((row) =>
+					row.root === key ? Object.keys(row.files) : [],
+				),
+			);
+			const files = filesToScope(summary, claimed);
+			let report = summary.report;
+			for (const file of files.slice(0, SCOPED_MAX)) {
+				const result = await runScoped(
+					at.env,
+					base,
+					file,
+					{ cwd: root, limit: BRIEF_LIMIT, timeout: RUN_TIMEOUT_MS },
+					ctx,
+				);
+				const scoped: ContractReport =
+					result.kind === "ok"
+						? readBrief(parsed(result.stdout))
+						: { kind: "invalid", reason: "the brief for one file failed" };
+				report = withScoped(report, file, scoped);
+			}
+			return files.length > SCOPED_MAX && report.kind === "delta" ? { ...report, complete: false } : report;
+		}
+
+		/** Follows each session of the store: one made Private hides or goes at once, an archived or removed one goes. */
+		function followSessions(value: Store): void {
+			for (const [session, stop] of sessions)
+				if (!(session in value.sessions)) {
+					stop();
+					sessions.delete(session);
+				}
+			for (const session of Object.keys(value.sessions)) if (!sessions.has(session)) followSession(session);
+		}
+
+		function followSession(session: string): void {
+			const ctx = live;
+			if (ctx === undefined) return;
+			const ended = new AbortController();
+			const watching = withAbortSignal(ended.signal, ctx);
+			let release = () => {};
+			sessions.set(session, () => {
+				ended.abort();
+				release();
+			});
+			const workspace = session as WorkspaceId;
+			const gone = async () => {
+				const [row] = await things.archivedOf({ workspaces: [workspace] }, ctx);
+				if (row === undefined || row.archived) await store.update((current) => forget(current, session), ctx);
+			};
+			const read = async (info: { name: string; present: boolean; private?: boolean }) => {
+				const hidden = info.present ? info.private === true : true;
+				await store.update((current) => {
+					const row = current.sessions[session];
+					if (row === undefined || (row.name === info.name && row.private === hidden)) return current;
+					if (hidden && !settings.value.value.privateSessions) return forget(current, session);
+					return {
+						...current,
+						sessions: { ...current.sessions, [session]: { ...row, name: info.name, private: hidden } },
+					};
+				}, ctx);
+			};
+			void (async () => {
+				const ref = await ctx.get(Workspace, { workspace });
+				release = () => ref.release();
+				if (ended.signal.aborted) return release();
+				const state = await ref.state.watch(watching);
+				state.start(async (call) => {
+					if (call.kind === "value" && call.value.kind !== "live" && call.value.kind !== "loading") await gone();
+				});
+				const info = await ref.info.watch(watching);
+				info.start(async (call) => {
+					if (call.kind === "value") await read(call.value);
+				});
+				await read(info.value);
+			})().catch(async () => {
+				if (ended.signal.aborted || ctx.abortSignal?.aborted === true) return;
+				// Not there to follow: gone, or followed again at the next change of the store.
+				sessions.delete(session);
+				await gone().catch(() => {});
+			});
 		}
 
 		/** Follows each open question of the store, and stops following the others. */
@@ -427,6 +569,17 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		}
 
 		return {
+			visit: async ({ session, where }, ctx) => {
+				const at = await machineOf(session, where.machine, ctx);
+				const found = at === undefined ? undefined : await repositoryOf(at, where.machine, where.folder, ctx);
+				if (found === undefined || found === null) return null;
+				vias.set(await knowRoot(where.machine, found, ctx), session);
+				return {
+					machine: where.machine,
+					root: found.root,
+					repository: repositoryKey({ machine: where.machine, repository: found.repository }),
+				};
+			},
 			claim: async ({ session, report }, ctx) => {
 				const allowed = !report.private || settings.value.value.privateSessions;
 				if (!allowed) {
@@ -435,9 +588,9 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					return null;
 				}
 				const at = await machineOf(session, report.machine, ctx);
-				if (at === undefined) return null;
-				const root = await rootOf(at, report.machine, report.folder, ctx);
-				if (root === null) {
+				const found = at === undefined ? undefined : await repositoryOf(at, report.machine, report.folder, ctx);
+				if (found === undefined) return null;
+				if (found === null) {
 					const key = rootKey(report.machine, report.folder);
 					await store.update(
 						(current) =>
@@ -448,7 +601,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 										roots: {
 											...current.roots,
 											[key]: {
-												...newRoot(report.machine, report.folder),
+												...newRoot(report.machine, report.folder, report.folder),
 												status: { kind: "not-repository" },
 											},
 										},
@@ -457,6 +610,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					);
 					return null;
 				}
+				const { root, repository } = found;
 				const file = repoPath(root, report.folder, report.path);
 				if (file === undefined) return null;
 				const key = rootKey(report.machine, root);
@@ -472,6 +626,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 							tool: report.tool,
 							machine: report.machine,
 							root,
+							repository,
 							file,
 							at: Date.now(),
 						}),
@@ -546,9 +701,9 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			rules: async ({ session, where, files }, ctx) => {
 				const at = await machineOf(session, where.machine, ctx);
 				if (at === undefined) return UNREACHABLE_RULES;
-				const root = await rootOf(at, where.machine, where.folder, ctx);
-				if (root === null)
-					return { run: "not-repository", message: "This folder is not in a git repository.", files: [] };
+				const found = await repositoryOf(at, where.machine, where.folder, ctx);
+				if (found == null) return { run: "not-repository", message: NO_REPOSITORY, files: [] };
+				const { root } = found;
 				const paths = files.flatMap((file) => {
 					const path = repoPath(root, where.folder, file);
 					return path === undefined ? [] : [path];
@@ -584,9 +739,9 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			brief: async ({ session, where }, ctx) => {
 				const at = await machineOf(session, where.machine, ctx);
 				if (at === undefined) return briefFailed("unreachable", UNREACHABLE);
-				const root = await rootOf(at, where.machine, where.folder, ctx);
-				if (root === null) return briefFailed("not-repository", "This folder is not in a git repository.");
-				const key = rootKey(where.machine, root);
+				const found = await repositoryOf(at, where.machine, where.folder, ctx);
+				if (found == null) return briefFailed("not-repository", NO_REPOSITORY);
+				const key = await knowRoot(where.machine, found, ctx);
 				vias.set(key, session);
 				const before = store.value.value.roots[key];
 				const fresh =
@@ -596,14 +751,6 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					before.runningSince === null &&
 					!queue.busy(key);
 				if (!fresh) {
-					if (before === undefined)
-						await store.update(
-							(current) =>
-								key in current.roots
-									? current
-									: { ...current, roots: { ...current.roots, [key]: newRoot(where.machine, root) } },
-							ctx,
-						);
 					const done = new Promise<void>((resolve) => {
 						waiters.set(key, [...(waiters.get(key) ?? []), resolve]);
 					});
@@ -753,7 +900,7 @@ function briefOf(root: Root | undefined, summary: BriefSummary | undefined): Bri
 		case "no-fallow":
 			return briefFailed("no-fallow", "Fallow is not installed on the machine.");
 		case "not-repository":
-			return briefFailed("not-repository", "This folder is not in a git repository.");
+			return briefFailed("not-repository", NO_REPOSITORY);
 		case "failed":
 			return briefFailed("failed", root.status.message);
 		case "idle":
