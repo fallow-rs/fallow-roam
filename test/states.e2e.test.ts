@@ -1,7 +1,8 @@
 // End to end, the states around the gate: off, a Fallow without contract deltas, and no Fallow.
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
-import { CHANGE_CONTRACT, changeContract, EDIT_DIALOG_OLD, Scene, toolResults } from "./scene.ts";
+import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
+import { CHANGE_CONTRACT, changeContract, EDIT_DIALOG_OLD, REFUND, Scene, toolResults } from "./scene.ts";
 
 let scene: Scene | undefined;
 
@@ -18,6 +19,21 @@ it("off: no gate; the board still shows the crossing", async () => {
 	const view = await scene.said(b, "Done.");
 	assert.doesNotMatch(toolResults(view)[0]!, /blocked/);
 	await scene.boardWhen((now) => now.crossings.length === 1, "the crossing on the board");
+});
+
+it("a change that the session undoes leaves the board, and the gate lets the consumer go", async () => {
+	scene = await Scene.start({ gate: "tell" });
+	const restore = callAnswer("write", { path: REFUND, content: scene.read(REFUND) });
+	const a = await scene.session("Partial refunds", [CHANGE_CONTRACT, "Done.", restore, "Restored."]);
+	await scene.send(a);
+	await scene.boardWhen((now) => now.strips.some((strip) => strip.changed.includes("quoteRefund")), "the change");
+	await scene.send(a);
+	await scene.said(a, "Restored.");
+	const board = await scene.boardWhen((now) => now.strips[0]?.changed.length === 0, "no change");
+	assert.equal(board.status.run.kind, "ok");
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, "Done."]);
+	await scene.send(b);
+	assert.doesNotMatch(toolResults(await scene.said(b, "Done."))[0]!, /blocked/);
 });
 
 it("unsupported Fallow: claims show, no crossing is raised, the board says it needs a newer Fallow", async () => {

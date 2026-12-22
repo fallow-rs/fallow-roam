@@ -71,6 +71,15 @@ describe("readBrief", () => {
 		assert.deepEqual(report.kind === "delta" ? report.changes : undefined, []);
 	});
 
+	it("gives no change when no file changed: Fallow then leaves the contract deltas out", () => {
+		assert.deepEqual(readBrief(fixture("brief-contract-deltas-no-change.json")), {
+			kind: "delta",
+			version: "3.59.1",
+			changes: [],
+			complete: true,
+		});
+	});
+
 	it("keeps an export that Fallow cannot tell, with its reason", () => {
 		const report = readBrief(fixture("brief-contract-deltas-incomplete.json"));
 		const [change] = report.kind === "delta" ? report.changes : [];

@@ -51,7 +51,11 @@ export function readBrief(json: unknown): ContractReport {
 		return { kind: "invalid", reason: `the output is ${describe(json.kind)}, not a brief` };
 	const version = typeof json.version === "string" ? json.version : "unknown";
 	const deltas = isRecord(json.deltas) ? json.deltas.contract_deltas : undefined;
-	if (deltas === undefined || deltas === null) return { kind: "unsupported", version };
+	if (deltas === undefined || deltas === null) {
+		// Fallow leaves the field out when no file changed: then no contract changed, whatever the version can do.
+		if (json.changed_files_count === 0) return { kind: "delta", version, changes: [], complete: true };
+		return { kind: "unsupported", version };
+	}
 	const read = readDeltas(deltas);
 	if (read === undefined) return { kind: "invalid", reason: "the contract deltas have an unknown shape" };
 	return { kind: "delta", version, ...read };

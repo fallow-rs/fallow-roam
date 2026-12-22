@@ -44,7 +44,8 @@ if (args[0] === "--version") {
 		version: VERSION,
 		changed_files_count: changedFiles.length,
 	};
-	if (!UNSUPPORTED) {
+	// Like Fallow, it leaves the contract deltas out when no file changed.
+	if (!UNSUPPORTED && changedFiles.length > 0) {
 		const entries = JSON.parse(readFileSync(join(HERE, "deltas.json"), "utf8")).changed.filter(
 			(entry) => changedFiles.includes(entry.file) && readFileSync(entry.file, "utf8").includes(entry.match),
 		);

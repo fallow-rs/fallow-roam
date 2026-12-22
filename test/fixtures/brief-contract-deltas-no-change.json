@@ -1,0 +1,92 @@
+{
+	"kind": "audit-brief",
+	"protocol_version": 1,
+	"schema_version": 1,
+	"version": "3.59.1",
+	"command": "audit-brief",
+	"verdict": "pass",
+	"changed_files_count": 0,
+	"base_ref": "main",
+	"head_sha": "1dbc3c3",
+	"elapsed_ms": 45,
+	"summary": {
+		"dead_code_findings": 0,
+		"dead_code_has_errors": false,
+		"complexity_findings": 0,
+		"max_cyclomatic": null,
+		"duplication_clone_groups": 0,
+		"invalid_suppression_marker_findings": 0,
+		"invalid_threshold_override_findings": 0,
+		"by_rule": {},
+		"total_findings": 0
+	},
+	"attribution": {
+		"gate": "new-only",
+		"worsened": "warn",
+		"dead_code_introduced": 0,
+		"dead_code_inherited": 0,
+		"complexity_introduced": 0,
+		"complexity_inherited": 0,
+		"complexity_worsened": 0,
+		"duplication_introduced": 0,
+		"duplication_inherited": 0,
+		"invalid_suppression_marker_introduced": 0,
+		"invalid_suppression_marker_inherited": 0,
+		"invalid_threshold_override_introduced": 0,
+		"invalid_threshold_override_inherited": 0,
+		"styling_introduced": 0,
+		"styling_inherited": 0,
+		"duplication_demoted": 0,
+		"diff_risk_introduced": 0
+	},
+	"decisions": {
+		"decisions": [],
+		"emitted_signal_ids": []
+	},
+	"triage": {
+		"files": 0,
+		"risk_class": "low",
+		"review_effort": "glance"
+	},
+	"graph_facts": {
+		"exports_added": 0,
+		"api_width_delta": 0,
+		"boundaries_touched": []
+	},
+	"partition": {
+		"units": [],
+		"order": []
+	},
+	"impact_closure": {
+		"affected_count": 0,
+		"affected_not_shown": [],
+		"affected_by_dir": [],
+		"affected_by_dir_omitted": 0,
+		"coordination_gap": []
+	},
+	"focus": {
+		"review_here": [],
+		"deprioritized": []
+	},
+	"deltas": {
+		"boundary_introduced": [],
+		"cycle_introduced": [],
+		"public_api_added": [],
+		"dependency_added": [],
+		"dependency_major_bumped": []
+	},
+	"weakening": [],
+	"routing": {
+		"units": []
+	},
+	"type_aware": {
+		"enabled": false,
+		"version": null
+	},
+	"_meta": {
+		"telemetry": {
+			"analysis_run_id": "run_726f9d4f44fe43f7"
+		}
+	},
+	"exit_code": 0
+}

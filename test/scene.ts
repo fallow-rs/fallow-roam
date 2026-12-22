@@ -170,6 +170,11 @@ export class Scene {
 		return folder;
 	}
 
+	/** The text of a file of the repository. */
+	read(file: string): string {
+		return readFileSync(join(this.folder, file), "utf8");
+	}
+
 	/** The files that differ from the first commit, Fallow's cache left out, sorted. */
 	changedFiles(): string[] {
 		return execFileSync("git", ["status", "--porcelain=v1", "--untracked-files=all", "-z"], {
@@ -367,6 +372,9 @@ export const EDIT_DIALOG_NEW = callAnswer("edit", {
 });
 
 /** The file that session B edits: it uses `quoteRefund`. */
+/** The file whose contract session A changes. */
+export const REFUND = "packages/payments/src/refund.ts";
+
 export const DIALOG = "apps/web/src/account/refund-dialog.tsx";
 
 export function dialog(scene: Scene, folder: string = scene.folder): string {
