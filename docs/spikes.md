@@ -123,8 +123,8 @@ session claims, limited to that file. It does this only when more than one file 
 A deleted file has no consumers in the brief, so the plugin cannot hold an edit for it. The removal of one export from
 a file that stays does have its consumers.
 
-The plugin looks for the field, not for a version number. When no file changed, a missing field says nothing about
-the version, so the plugin reads it as no change: the build above still reports version 3.59.1.
+The plugin looks for the field, not for a version number: the build above still reports version 3.59.1. When no file
+changed, a missing field says nothing about the version, so the plugin reads it as no change.
 
 ## Decisions from the spikes
 
