@@ -1,15 +1,19 @@
 // How fast is it? On a real Pi Roam server with session workers, in a repository of 5,000 more files:
 //
 // 1. from the end of the write that changes a contract to the change on the board, when no other session changed a file:
-//    from then on the gate holds an edit of a consumer. This takes one brief.
-// 2. the same to the crossing on the board, when the other session edited the consumer before. This takes two briefs.
-// 3. what the gate adds to an edit: the time from one tool result to the next, with the gate on and with it off.
+//    from then on the gate holds an edit of a consumer.
+// 2. the same to the crossing on the board, when the other session edited the consumer before.
+// 3. the brief alone, as a command: what of 1 and 2 is the time of Fallow. The plugin adds 1.5 s of quiet time.
+// 4. what the gate adds to an edit: the time from one tool result to the next, with the gate on and with it off.
 //
 //   FALLOW_BIN=<path> node --import @earendil-works/pi-roam/v1/testing/register bench/latency.ts
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
+import { COMMANDS } from "../fallow/runner.ts";
+import { DEFAULT_SETTINGS } from "../model/schemas.ts";
 import { CHANGE_CONTRACT, EDIT_DIALOG_OLD, REFUND, Scene, toolEnds } from "../test/scene.ts";
 
 const FILES = 5_000;
@@ -33,9 +37,11 @@ function bulk(folder: string): void {
 }
 
 const at = (times: readonly number[], share: number) =>
-	[...times].sort((x, y) => x - y)[Math.min(times.length - 1, Math.ceil(times.length * share) - 1)]!;
+	[...times].sort((x, y) => x - y)[Math.max(0, Math.ceil(times.length * share) - 1)]!;
 const line = (what: string, times: readonly number[]) =>
-	console.log(`${what}: n ${times.length}, p50 ${at(times, 0.5)} ms, p95 ${at(times, 0.95)} ms`);
+	console.log(
+		`${what}: n ${times.length}, p50 ${at(times, 0.5)} ms, p95 ${at(times, 0.95)} ms, from ${at(times, 0)} to ${at(times, 1)} ms`,
+	);
 
 const ORIGINAL = readFileSync(new URL(`../demo/harbourline/${REFUND}`, import.meta.url), "utf8");
 
@@ -98,6 +104,18 @@ try {
 		console.log(`  Step ${i}. ${shown.at(-1)} ms`);
 	}
 	line("write to crossing on the board", shown);
+
+	const briefs: number[] = [];
+	for (let i = 0; i < CHANGES; i++) {
+		// A new comment, so that Fallow can not take the answer of the run before.
+		appendFileSync(join(scene.folder, REFUND), `// ${i}\n`);
+		const [program, ...args] = COMMANDS.brief(DEFAULT_SETTINGS.base);
+		const started = performance.now();
+		// The brief ends with another code than 0 when it has a finding.
+		spawnSync(program!, args, { cwd: scene.folder, maxBuffer: 64 * 1024 * 1024 });
+		briefs.push(Math.round(performance.now() - started));
+	}
+	line("the brief alone", briefs);
 
 	/** The time of each edit of a file that no change reaches. */
 	const edits = async (name: string) => {
