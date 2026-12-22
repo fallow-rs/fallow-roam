@@ -39,6 +39,7 @@ Add a Commons to a project to start. The sessions of that project are then in it
 - **The reach comes from the syntax of the code. It is not a proof.** When Fallow cannot compare a contract, for example because a return type is inferred, the board lists the export under "Fallow cannot tell". Such an export never holds an edit.
 - **Private sessions stay out** until an Editor switches them on. Then the board shows them without names, paths or contracts.
 - **A deleted file does not hold an edit.** Fallow gives no consumers for the exports of a deleted file.
+- **Folders that Fallow leaves out have no reach.** By default these are `build`, `dist` and `coverage`.
 - The plugin writes nothing to your repository. Fallow keeps its cache in `.fallow`. Add this folder to `.gitignore`.
 
 ## Demo
@@ -68,6 +69,7 @@ npm run test:page   # page tests at desktop and phone size
 `FALLOW_BIN` works for `npm test` too. `CHROMIUM_BIN=/path/to/chrome npm run demo -- --shots` writes the screenshots again.
 
 - [Design](docs/design.md) and [prototypes](docs/prototypes/). Direction C, the strip board, is the approved direction.
+- [Measurements](docs/measurements.md): what meets its target, and what does not yet.
 - [Results of the spikes](docs/spikes.md)
 
 Fallow Commons is not an official Earendil product.

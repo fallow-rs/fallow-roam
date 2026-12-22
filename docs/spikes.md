@@ -114,6 +114,7 @@ commit `7a9fa7e6e`:
 | New parameter, and an edit in the consumer `refund-dialog.tsx` | 1 entry in `changed`, with **3** consumers |
 | The same, with `--diff-file` that names `refund.ts` only | 1 entry in `changed`, with 4 consumers |
 | `refund.ts` deleted | 1 entry in `removed`, with **no** consumers |
+| No file changed | **No** `contract_deltas` field |
 
 A consumer that is in the diff itself is not in the list. This is correct for a review, but not for the plugin: the
 crossing would go away at the edit that it is about. Thus the plugin runs one more brief for each changed file that a
@@ -122,7 +123,8 @@ session claims, limited to that file. It does this only when more than one file 
 A deleted file has no consumers in the brief, so the plugin cannot hold an edit for it. The removal of one export from
 a file that stays does have its consumers.
 
-The plugin looks for the field, not for a version number: the build above still reports version 3.59.1.
+The plugin looks for the field, not for a version number. When no file changed, a missing field says nothing about
+the version, so the plugin reads it as no change: the build above still reports version 3.59.1.
 
 ## Decisions from the spikes
 
