@@ -15,7 +15,7 @@ import {
 	readWorkspaces,
 	withScoped,
 } from "../fallow/contract-source.ts";
-import { scopeDiff } from "../fallow/runner.ts";
+import { COMMANDS, scopeDiff } from "../fallow/runner.ts";
 
 const fixture = (name: string): unknown =>
 	JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
@@ -206,5 +206,19 @@ describe("the other readers", () => {
 	it("reads the version line", () => {
 		assert.equal(readVersion("fallow 3.59.1\nverified: yes"), "3.59.1");
 		assert.equal(readVersion("something else"), undefined);
+	});
+});
+
+describe("the commands", () => {
+	it("never reads a file name as a flag", () => {
+		assert.deepEqual(COMMANDS.guard(["--config=evil.json", "src/a.ts"]), [
+			"fallow",
+			"guard",
+			"./--config=evil.json",
+			"src/a.ts",
+			"--format",
+			"json",
+			"--quiet",
+		]);
 	});
 });

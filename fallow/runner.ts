@@ -46,6 +46,15 @@ type Commands = {
 	readonly gitRoot: () => readonly string[];
 };
 
+/** A file name as an argument that no command reads as a flag: `./` goes before a name that starts with `-`. */
+const fileArgument = (file: string): string => (file.startsWith("-") ? `./${file}` : file);
+
+/**
+ * Whether `base` can be the ref that a command compares with: git has no ref that starts with `-` or holds a control
+ * character, and a command would read the first as a flag.
+ */
+export const isBase = (base: string): boolean => /^[^\s\-\p{Cc}][^\p{Cc}]*$/u.test(base);
+
 /** The argument arrays the plugin runs. Nothing else builds a command line. */
 export const COMMANDS: Commands = {
 	version: () => ["fallow", "--version"],
@@ -53,7 +62,7 @@ export const COMMANDS: Commands = {
 	/** The brief for the files that the diff file `diff` names, and no other file. */
 	scopedBrief: (base: string, diff: string) => [...COMMANDS.brief(base), "--diff-file", diff],
 	workspaces: () => ["fallow", "workspaces", "--format", "json", "--quiet"],
-	guard: (files: readonly string[]) => ["fallow", "guard", ...files, "--format", "json", "--quiet"],
+	guard: (files: readonly string[]) => ["fallow", "guard", ...files.map(fileArgument), "--format", "json", "--quiet"],
 	/** Two lines: the root of the work tree, and the git folder that all work trees of the repository share. */
 	gitRoot: () => ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
 };
