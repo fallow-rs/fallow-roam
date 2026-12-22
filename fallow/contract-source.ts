@@ -2,24 +2,12 @@
 // and nothing else in the plugin knows a Fallow field name. The plugin works on the small internal shape
 // `ContractChange`.
 //
-// The source of a contract change is the review brief (`fallow audit --base <ref> --brief --format json`). Fallow
-// 3.59 gives no contract delta: a body edit and a signature change give the same brief (docs/spikes.md, (d)). Then
-// `readBrief` answers `unsupported`, and the plugin raises no crossing for an edit of a shared file.
-//
-// The contract delta comes from the Fallow branch `feat/internal-contract-delta`. Its JSON fields were not published
-// when this adapter was written. `readDelta` reads the provisional shape below. When the branch lands, change
-// `readDelta` and the fixture `test/fixtures/brief-contract-delta.provisional.json`, and nothing else.
-//
-//   "contract_delta": {
-//     "complete": true,
-//     "exports": [
-//       { "file": "packages/payments/src/refund.ts", "export": "quoteRefund", "status": "changed",
-//         "before": "quoteRefund(booking: Booking): Quote", "after": "quoteRefund(booking: Booking, legs: LegId[]): Quote",
-//         "line": 7, "consumers": [{ "file": "apps/web/src/account/refund-dialog.tsx", "line": 6 }] }
-//     ]
-//   }
+// The source of a contract change is the review brief (`fallow audit --base <ref> --brief --format json`), in
+// `deltas.contract_deltas`: four arrays, `changed`, `added`, `removed` and `incomplete` (fallow-rs/fallow#7200). A Fallow
+// without that field can't tell a body edit from a signature change (docs/spikes.md, (d)): `readBrief` then answers
+// `unsupported`, and the plugin raises no crossing. The field decides, never the version number.
 
-/** How an export changed. `incomplete`: Fallow could not tell the full shape, so a reader must check by hand. */
+/** How an export changed. `incomplete`: Fallow cannot tell whether the contract changed; it never holds an edit. */
 export type ContractStatus = "changed" | "added" | "removed" | "incomplete";
 
 /** One export whose contract changed, as the plugin uses it. Paths are relative to the repository root, with `/`. */
@@ -31,6 +19,8 @@ export type ContractChange = {
 	readonly line: number | null;
 	readonly consumers: readonly string[];
 	readonly status: ContractStatus;
+	/** Why Fallow cannot tell (`incomplete`), as Fallow names it; else `null`. */
+	readonly reason: string | null;
 };
 
 /** What one brief gave. */
@@ -39,7 +29,7 @@ export type ContractReport =
 			readonly kind: "delta";
 			readonly version: string;
 			readonly changes: readonly ContractChange[];
-			/** False when Fallow said that the delta is not complete (some types were not resolved). */
+			/** False when the plugin cut the delta at one of its bounds. */
 			readonly complete: boolean;
 	  }
 	| { readonly kind: "unsupported"; readonly version: string }
@@ -48,8 +38,11 @@ export type ContractReport =
 /** The most changes one brief may give the plugin. More are cut, and the report says so through `complete: false`. */
 export const CHANGES_MAX = 500;
 
-/** The most consumers one change keeps. */
-export const CONSUMERS_MAX = 200;
+/** The most consumers one change keeps. Fallow gives all of them. */
+export const CONSUMERS_MAX = 2_000;
+
+/** The longest signature the plugin keeps. */
+export const SIGNATURE_MAX = 2_000;
 
 /** Reads a review brief (the parsed JSON of `fallow audit --brief --format json`). */
 export function readBrief(json: unknown): ContractReport {
@@ -57,58 +50,94 @@ export function readBrief(json: unknown): ContractReport {
 	if (json.kind !== "audit-brief")
 		return { kind: "invalid", reason: `the output is ${describe(json.kind)}, not a brief` };
 	const version = typeof json.version === "string" ? json.version : "unknown";
-	if (!("contract_delta" in json)) return { kind: "unsupported", version };
-	const delta = readDelta(json.contract_delta);
-	if (delta === undefined) return { kind: "invalid", reason: "the contract delta has an unknown shape" };
-	return { kind: "delta", version, ...delta };
+	const deltas = isRecord(json.deltas) ? json.deltas.contract_deltas : undefined;
+	if (deltas === undefined || deltas === null) return { kind: "unsupported", version };
+	const read = readDeltas(deltas);
+	if (read === undefined) return { kind: "invalid", reason: "the contract deltas have an unknown shape" };
+	return { kind: "delta", version, ...read };
 }
 
-/** Reads the provisional contract delta (see the file's head). */
-function readDelta(value: unknown): { changes: ContractChange[]; complete: boolean } | undefined {
-	if (!isRecord(value) || !Array.isArray(value.exports)) return undefined;
-	let complete = value.complete !== false;
+/**
+ * The files whose consumer lists miss files, of those in `wanted`. Fallow leaves a consumer out of the list when the
+ * diff holds that consumer too, and a session that edits a consumer puts it in the diff: the crossing would go at the
+ * edit it is about. A brief for the changed file alone gives the full list.
+ */
+export function filesToScope(summary: BriefSummary, wanted: ReadonlySet<string>): readonly string[] {
+	const { report } = summary;
+	// One changed file: no consumer can be in the diff.
+	if (report.kind !== "delta" || summary.changedFiles === 1) return [];
+	const files = report.changes
+		.filter((change) => (change.status === "changed" || change.status === "removed") && wanted.has(change.file))
+		.map((change) => change.file);
+	return [...new Set(files)];
+}
+
+/** `report` with the consumers of `file`'s changes completed from `scoped`, the report of the brief for `file` alone. */
+export function withScoped(report: ContractReport, file: string, scoped: ContractReport): ContractReport {
+	if (report.kind !== "delta") return report;
+	if (scoped.kind !== "delta") return { ...report, complete: false };
+	let complete = report.complete && scoped.complete;
+	const changes = report.changes.map((change) => {
+		if (change.file !== file) return change;
+		const full = scoped.changes.find(
+			(one) => one.file === file && one.export === change.export && one.status === change.status,
+		);
+		if (full === undefined) return change;
+		const consumers = [...new Set([...change.consumers, ...full.consumers])].sort();
+		if (consumers.length > CONSUMERS_MAX) complete = false;
+		return { ...change, consumers: consumers.slice(0, CONSUMERS_MAX) };
+	});
+	return { ...report, changes, complete };
+}
+
+/** The arrays of the contract deltas, those that can hold an edit first: a cut never drops them for the others. */
+const STATUSES = ["removed", "changed", "incomplete", "added"] as const;
+
+function readDeltas(value: unknown): { changes: ContractChange[]; complete: boolean } | undefined {
+	if (!isRecord(value)) return undefined;
 	const changes: ContractChange[] = [];
-	for (const row of value.exports) {
-		const change = readChange(row);
-		if (change === undefined) return undefined;
-		if (changes.length === CHANGES_MAX) {
-			complete = false;
-			break;
+	let complete = true;
+	for (const status of STATUSES) {
+		const rows = value[status];
+		if (!Array.isArray(rows)) return undefined;
+		for (const row of rows) {
+			const read = readChange(row, status);
+			if (read === undefined) return undefined;
+			if (read.cut) complete = false;
+			if (changes.length === CHANGES_MAX) return { changes, complete: false };
+			changes.push(read.change);
 		}
-		changes.push(change);
 	}
 	return { changes, complete };
 }
 
-function readChange(row: unknown): ContractChange | undefined {
-	if (!isRecord(row) || typeof row.file !== "string" || typeof row.export !== "string") return undefined;
-	const status = readStatus(row.status);
-	if (status === undefined) return undefined;
-	const before = typeof row.before === "string" ? row.before : null;
-	const after = typeof row.after === "string" ? row.after : null;
-	// A change with no shape on a side that must have one is incomplete: the plugin can't show both sides.
-	const shaped =
-		status === "changed" ? before !== null && after !== null : status === "added" ? after !== null : before !== null;
-	const consumers = Array.isArray(row.consumers)
-		? row.consumers.flatMap((one) => {
-				const file =
-					typeof one === "string" ? one : isRecord(one) && typeof one.file === "string" ? one.file : undefined;
-				return file === undefined ? [] : [normal(file)];
-			})
-		: [];
+function readChange(row: unknown, status: ContractStatus): { change: ContractChange; cut: boolean } | undefined {
+	if (!isRecord(row) || typeof row.file !== "string" || typeof row.export_name !== "string") return undefined;
+	if (!Array.isArray(row.consumers)) return undefined;
+	const before = signature(row.old_signature);
+	const after = signature(status === "changed" ? row.new_signature : row.signature);
+	// A change that must show a side and has none is no shape this adapter knows.
+	if ((status === "changed" || status === "removed") && before === null) return undefined;
+	if ((status === "changed" || status === "added") && after === null) return undefined;
+	const consumers = [...new Set(strings(row.consumers).map(normal))].sort();
 	return {
-		file: normal(row.file),
-		export: row.export,
-		before,
-		after,
-		line: typeof row.line === "number" && Number.isInteger(row.line) && row.line > 0 ? row.line : null,
-		consumers: [...new Set(consumers)].sort().slice(0, CONSUMERS_MAX),
-		status: shaped ? status : "incomplete",
+		change: {
+			file: normal(row.file),
+			export: row.export_name,
+			before,
+			after,
+			line: typeof row.line === "number" && Number.isInteger(row.line) && row.line > 0 ? row.line : null,
+			consumers: consumers.slice(0, CONSUMERS_MAX),
+			status,
+			reason: status === "incomplete" && typeof row.reason === "string" ? row.reason : null,
+		},
+		cut: consumers.length > CONSUMERS_MAX,
 	};
 }
 
-function readStatus(value: unknown): ContractStatus | undefined {
-	return value === "changed" || value === "added" || value === "removed" || value === "incomplete" ? value : undefined;
+function signature(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	return value.length <= SIGNATURE_MAX ? value : `${value.slice(0, SIGNATURE_MAX - 1)}…`;
 }
 
 /** The workspaces of a project (`fallow workspaces --format json`): each path relative to the root. */

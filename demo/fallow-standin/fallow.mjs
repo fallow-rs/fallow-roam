@@ -1,10 +1,9 @@
-// A stand-in for a Fallow that gives a contract delta, for the demo and the end-to-end tests only. Fallow 3.59 gives
-// no contract delta (docs/spikes.md, (d)), and the Fallow branch that adds it has not published its fields yet. This
-// script answers the four commands the plugin runs, with the real 3.59.1 output from `test/fixtures`. It adds the
-// provisional `contract_delta` from `deltas.json`: an entry applies when its file differs from the base and holds its
-// `match` text. It does no analysis of its own.
+// A stand-in for a Fallow with contract deltas, for the demo and the end-to-end tests, until a released Fallow has them
+// (fallow-rs/fallow#7200). It answers the commands the plugin runs with real Fallow output from `test/fixtures`, and
+// adds the contract changes of `deltas.json`: an entry applies when its file differs from the base and holds its
+// `match` text. Like Fallow, it leaves a consumer that is in the diff itself out of the lists. It does no analysis of its own. Set FALLOW_BIN to run the demo and the tests with a real Fallow.
 //
-// FALLOW_STANDIN=unsupported acts as Fallow 3.59.1: no contract delta.
+// FALLOW_STANDIN=unsupported acts as Fallow 3.59.1: no contract deltas.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -31,16 +30,29 @@ if (args[0] === "--version") {
 	print({ kind: "guard", files: files.map((path) => ({ ...template, path, exists: existsSync(path) })) });
 } else if (args[0] === "audit") {
 	const base = args[args.indexOf("--base") + 1] ?? "main";
-	const changed = [
+	const scope = args.includes("--diff-file")
+		? [...readFileSync(args[args.indexOf("--diff-file") + 1], "utf8").matchAll(/^\+\+\+ b\/(.+)$/gm)].map(
+				([, file]) => file,
+			)
+		: undefined;
+	const changedFiles = [
 		...git("diff", "--name-only", base).split("\n"),
 		...git("ls-files", "--others", "--exclude-standard").split("\n"),
-	].filter((line) => line !== "");
-	const brief = { ...fixture("brief-3.59.1-signature.json"), version: VERSION, changed_files_count: changed.length };
+	].filter((line) => line !== "" && (scope === undefined || scope.includes(line)));
+	const brief = {
+		...fixture("brief-3.59.1-signature.json"),
+		version: VERSION,
+		changed_files_count: changedFiles.length,
+	};
 	if (!UNSUPPORTED) {
-		const exports = JSON.parse(readFileSync(join(HERE, "deltas.json"), "utf8")).exports.filter(
-			(entry) => changed.includes(entry.file) && readFileSync(entry.file, "utf8").includes(entry.match),
+		const entries = JSON.parse(readFileSync(join(HERE, "deltas.json"), "utf8")).changed.filter(
+			(entry) => changedFiles.includes(entry.file) && readFileSync(entry.file, "utf8").includes(entry.match),
 		);
-		brief.contract_delta = { complete: true, exports: exports.map(({ match: _match, ...entry }) => entry) };
+		const changed = entries.map(({ match: _match, ...entry }) => {
+			const consumers = entry.consumers.filter((file) => !changedFiles.includes(file));
+			return { ...entry, consumers, consumer_count: consumers.length };
+		});
+		brief.deltas = { ...brief.deltas, contract_deltas: { changed, added: [], removed: [], incomplete: [] } };
 	}
 	print(brief);
 } else {

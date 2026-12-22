@@ -1,5 +1,5 @@
 // The demo's setup, for the play script and the end-to-end tests: the harbourline project as a fresh git repository
-// on `main`, and the stand-in Fallow as a program `fallow` in a folder of its own.
+// on `main`, and a program `fallow` in a folder of its own: the stand-in, or a real Fallow.
 
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
@@ -29,11 +29,12 @@ export function prepareRepository(folder: string): void {
 	git("commit", "--quiet", "--no-gpg-sign", "--message", "Harbourline");
 }
 
-/** Writes a program `fallow` in `bin` that runs the stand-in; answers `bin`. */
-export function installStandin(bin: string): string {
+/** Writes a program `fallow` in `bin` that runs the Fallow at `real`, or the stand-in without one; answers `bin`. */
+export function installFallow(bin: string, real: string | undefined): string {
 	mkdirSync(bin, { recursive: true });
 	const program = join(bin, "fallow");
-	writeFileSync(program, `#!/bin/sh\nexec "${process.execPath}" "${STANDIN}" "$@"\n`);
+	const command = real === undefined ? `"${process.execPath}" "${STANDIN}"` : `"${real}"`;
+	writeFileSync(program, `#!/bin/sh\nexec ${command} "$@"\n`);
 	chmodSync(program, 0o755);
 	return bin;
 }

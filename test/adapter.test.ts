@@ -1,16 +1,21 @@
-// The Fallow adapter: Fallow 3.59 briefs give no contract delta (unsupported); the provisional contract delta gives
-// the changed export with both sides and its consumers; a body-only edit gives no change; bad input is invalid.
+// The Fallow adapter, on real output of harbourline: a Fallow without contract deltas is unsupported; one with them
+// (fallow-rs/fallow#7200) gives each changed export with both sides and its consumers; a body-only edit gives no change;
+// an export that Fallow cannot tell keeps its reason; bad input is invalid.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
 	CHANGES_MAX,
+	CONSUMERS_MAX,
+	filesToScope,
 	readBrief,
 	readBriefSummary,
 	readGuard,
 	readVersion,
 	readWorkspaces,
+	withScoped,
 } from "../fallow/contract-source.ts";
+import { scopeDiff } from "../fallow/runner.ts";
 
 const fixture = (name: string): unknown =>
 	JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
@@ -21,65 +26,136 @@ describe("readBrief", () => {
 		assert.deepEqual(readBrief(fixture("brief-3.59.1-body.json")), { kind: "unsupported", version: "3.59.1" });
 	});
 
-	it("reads the changed export, both sides, the line and the consumers from a contract delta", () => {
-		const report = readBrief(fixture("brief-contract-delta.provisional.json"));
+	it("reads changed, removed and added exports with their sides, line and consumers", () => {
+		const report = readBrief(fixture("brief-contract-deltas-mixed.json"));
 		assert.equal(report.kind, "delta");
 		if (report.kind !== "delta") return;
 		assert.equal(report.complete, true);
-		assert.deepEqual(report.changes, [
-			{
-				file: "packages/payments/src/refund.ts",
-				export: "quoteRefund",
-				before: "quoteRefund(booking: Booking): Quote",
-				after: "quoteRefund(booking: Booking, legs: readonly LegId[]): Quote",
-				line: 7,
-				consumers: [
-					"apps/api/src/jobs/refund-batch.ts",
-					"apps/api/src/routes/refunds.ts",
-					"apps/web/src/account/refund-dialog.tsx",
-					"packages/payments/src/index.ts",
-				],
-				status: "changed",
-			},
-		]);
+		const [removed, changed, ...added] = report.changes;
+		assert.deepEqual(changed, {
+			file: "packages/payments/src/refund.ts",
+			export: "quoteRefund",
+			before: "function quoteRefund(booking: Booking): Quote",
+			after: "function quoteRefund(booking: Booking, legs: readonly LegId[]): Quote",
+			line: 7,
+			consumers: [
+				"apps/api/src/jobs/refund-batch.ts",
+				"apps/api/src/routes/refunds.ts",
+				"apps/web/src/account/refund-dialog.tsx",
+				"packages/payments/src/refund.test.ts",
+			],
+			status: "changed",
+			reason: null,
+		});
+		assert.deepEqual(removed, {
+			file: "packages/ui/src/index.ts",
+			export: "money",
+			before: "function money(cents: number): string",
+			after: null,
+			line: 1,
+			consumers: ["apps/web/src/account/refund-dialog.tsx", "apps/web/src/cancel/summary.tsx"],
+			status: "removed",
+			reason: null,
+		});
+		assert.deepEqual(
+			added.map((change) => [change.export, change.status, change.before, change.after]),
+			[
+				["refundNote", "added", null, "function refundNote(booking: Booking): string"],
+				["guess", "added", null, "function guess(n: number)"],
+			],
+		);
 	});
 
 	it("gives no change for a body-only edit", () => {
-		const report = readBrief(fixture("brief-contract-delta-body.provisional.json"));
+		const report = readBrief(fixture("brief-contract-deltas-body.json"));
 		assert.deepEqual(report.kind === "delta" ? report.changes : undefined, []);
 	});
 
-	it("marks a change without both sides as incomplete", () => {
-		const report = readBrief({
-			kind: "audit-brief",
-			version: "4.0.0",
-			contract_delta: {
-				complete: false,
-				exports: [{ file: "a.ts", export: "f", status: "changed", after: "f(x)" }],
-			},
-		});
-		assert.equal(report.kind === "delta" ? report.changes[0]?.status : undefined, "incomplete");
-		assert.equal(report.kind === "delta" ? report.complete : undefined, false);
+	it("keeps an export that Fallow cannot tell, with its reason", () => {
+		const report = readBrief(fixture("brief-contract-deltas-incomplete.json"));
+		const [change] = report.kind === "delta" ? report.changes : [];
+		assert.deepEqual(
+			[change?.export, change?.status, change?.reason, change?.before],
+			["RefundDialog", "incomplete", "inferred_return_type", null],
+		);
 	});
 
-	it("cuts a delta past its bound and says it is not complete", () => {
-		const exports = Array.from({ length: CHANGES_MAX + 3 }, (_, i) => ({
-			file: `f${i}.ts`,
-			export: "x",
-			status: "removed",
-			before: "x()",
-			consumers: [],
-		}));
-		const report = readBrief({ kind: "audit-brief", version: "4.0.0", contract_delta: { complete: true, exports } });
+	const delta = (rows: Record<string, unknown[]>) => ({
+		kind: "audit-brief",
+		version: "3.60.0",
+		deltas: { contract_deltas: { changed: [], added: [], removed: [], incomplete: [], ...rows } },
+	});
+
+	it("cuts past its bounds and says so, and never drops a removed export for an added one", () => {
+		const row = (i: number) => ({ file: `f${i}.ts`, export_name: "x", signature: "x()", consumers: [] });
+		const removed = { file: "gone.ts", export_name: "y", old_signature: "y()", consumers: ["use.ts"] };
+		const added = Array.from({ length: CHANGES_MAX + 3 }, (_, i) => row(i));
+		const report = readBrief(delta({ added, removed: [removed] }));
 		assert.equal(report.kind === "delta" ? report.changes.length : 0, CHANGES_MAX);
+		assert.equal(report.kind === "delta" ? report.changes[0]?.status : "", "removed");
 		assert.equal(report.kind === "delta" ? report.complete : true, false);
+		const consumers = Array.from({ length: CONSUMERS_MAX + 1 }, (_, i) => `c${i}.ts`);
+		const wide = readBrief(delta({ removed: [{ ...removed, consumers }] }));
+		assert.equal(wide.kind === "delta" ? wide.changes[0]?.consumers.length : 0, CONSUMERS_MAX);
+		assert.equal(wide.kind === "delta" ? wide.complete : true, false);
 	});
 
-	it("refuses output that is no brief, or a delta of an unknown shape", () => {
+	it("refuses output that is no brief, or deltas of an unknown shape", () => {
 		assert.equal(readBrief(null).kind, "invalid");
 		assert.equal(readBrief({ kind: "guard" }).kind, "invalid");
-		assert.equal(readBrief({ kind: "audit-brief", contract_delta: { changed: [] } }).kind, "invalid");
-		assert.equal(readBrief({ kind: "audit-brief", contract_delta: { exports: [{ file: 1 }] } }).kind, "invalid");
+		assert.equal(readBrief({ kind: "audit-brief", deltas: { contract_deltas: { changed: [] } } }).kind, "invalid");
+		assert.equal(readBrief(delta({ changed: [{ file: 1 }] })).kind, "invalid");
+		const noSide = { file: "a.ts", export_name: "f", new_signature: "f()", consumers: [] };
+		assert.equal(readBrief(delta({ changed: [noSide] })).kind, "invalid", "a changed export needs both sides");
+	});
+});
+
+describe("consumers that are in the diff too", () => {
+	const row = (file: string, consumers: string[]) => ({
+		file,
+		export_name: "quoteRefund",
+		line: 3,
+		old_signature: "function quoteRefund(a: A): Q",
+		new_signature: "function quoteRefund(a: A, b: B): Q",
+		consumer_count: consumers.length,
+		consumers,
+	});
+	const brief = (count: number, ...changed: unknown[]) => ({
+		kind: "audit-brief",
+		version: "3.60.0",
+		changed_files_count: count,
+		deltas: { contract_deltas: { changed, added: [], removed: [], incomplete: [] } },
+	});
+
+	it("asks for a brief of one file only when another file is in the diff and a session claims the file", () => {
+		const two = readBriefSummary(brief(2, row("refund.ts", ["api.ts"])));
+		assert.deepEqual(filesToScope(two, new Set(["refund.ts"])), ["refund.ts"]);
+		assert.deepEqual(filesToScope(two, new Set(["dialog.tsx"])), []);
+		const one = readBriefSummary(brief(1, row("refund.ts", ["api.ts"])));
+		assert.deepEqual(filesToScope(one, new Set(["refund.ts"])), []);
+	});
+
+	it("completes the list from the brief of the file alone, and keeps the other changes", () => {
+		const full = readBrief(brief(2, row("refund.ts", ["api.ts"]), row("other.ts", ["x.ts"])));
+		const merged = withScoped(full, "refund.ts", readBrief(brief(1, row("refund.ts", ["api.ts", "dialog.tsx"]))));
+		assert.equal(merged.kind, "delta");
+		if (merged.kind !== "delta") return;
+		assert.deepEqual(
+			merged.changes.map((change) => change.consumers),
+			[["api.ts", "dialog.tsx"], ["x.ts"]],
+		);
+		assert.equal(merged.complete, true);
+	});
+
+	it("keeps the first list and says that it is not complete when the second brief fails", () => {
+		const full = readBrief(brief(2, row("refund.ts", ["api.ts"])));
+		const merged = withScoped(full, "refund.ts", { kind: "invalid", reason: "failed" });
+		assert.equal(merged.kind === "delta" && merged.complete, false);
+		assert.deepEqual(merged.kind === "delta" && merged.changes[0]?.consumers, ["api.ts"]);
+	});
+
+	it("names one file in the smallest diff", () => {
+		assert.equal(scopeDiff("a b/c.ts"), "--- a/a b/c.ts\n+++ b/a b/c.ts\n@@ -1 +1 @@\n-\n+\n");
 	});
 });
 

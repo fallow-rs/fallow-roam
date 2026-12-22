@@ -1,7 +1,7 @@
 // Fallow and git on the machine of a session: each command is an argument array (no shell), with a timeout and a bound
 // on its output. Past the bound the command is stopped and the run counts as failed: a cut JSON is no JSON.
 
-import { type Context, withCancel } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, type Context, withCancel } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 
 /** How a command ended. */
@@ -37,16 +37,26 @@ const ENV: Record<string, string> = {
 	FALLOW_TELEMETRY: "0",
 };
 
+type Commands = {
+	readonly version: () => readonly string[];
+	readonly brief: (base: string) => readonly string[];
+	readonly scopedBrief: (base: string, diff: string) => readonly string[];
+	readonly workspaces: () => readonly string[];
+	readonly guard: (files: readonly string[]) => readonly string[];
+	readonly gitRoot: () => readonly string[];
+};
+
 /** The argument arrays the plugin runs. Nothing else builds a command line. */
-export const COMMANDS = {
+export const COMMANDS: Commands = {
 	version: () => ["fallow", "--version"],
 	brief: (base: string) => ["fallow", "audit", "--base", base, "--brief", "--format", "json", "--quiet"],
+	/** The brief for the files that the diff file `diff` names, and no other file. */
+	scopedBrief: (base: string, diff: string) => [...COMMANDS.brief(base), "--diff-file", diff],
 	workspaces: () => ["fallow", "workspaces", "--format", "json", "--quiet"],
 	guard: (files: readonly string[]) => ["fallow", "guard", ...files, "--format", "json", "--quiet"],
-	gitRoot: () => ["git", "rev-parse", "--show-toplevel"],
-	gitHead: () => ["git", "rev-parse", "HEAD"],
-	gitStatus: () => ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
-} as const;
+	/** Two lines: the root of the work tree, and the git folder that all work trees of the repository share. */
+	gitRoot: () => ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+};
 
 /** Runs `argv` in `cwd` on `env`, its stdout kept to `limit` characters. */
 export async function run(
@@ -100,6 +110,33 @@ export async function run(
 	if (result.value.exitCode !== 0)
 		return { kind: "failed", exitCode: result.value.exitCode, stderr: tail(stderr), ms };
 	return { kind: "ok", stdout, ms };
+}
+
+/** Runs the brief for `file` only. The diff file it needs is in a temporary folder, never in the repository. */
+export async function runScoped(
+	env: ExecutionEnv,
+	base: string,
+	file: string,
+	options: { readonly cwd: string; readonly limit: number; readonly timeout: number },
+	context: Context,
+): Promise<RunResult> {
+	const folder = await env.createTempDir("fallow-commons-", context);
+	if (!folder.ok) return { kind: "error", message: folder.error.message };
+	try {
+		const path = await env.joinPath([folder.value, "scope.diff"], context);
+		if (!path.ok) return { kind: "error", message: path.error.message };
+		const written = await env.writeFile(path.value, scopeDiff(file), context);
+		if (!written.ok) return { kind: "error", message: written.error.message };
+		return await run(env, COMMANDS.scopedBrief(base, path.value), options, context);
+	} finally {
+		// Removed after a stop too, so not on the context of the run.
+		await env.remove(folder.value, { recursive: true, force: true }, BACKGROUND_CONTEXT);
+	}
+}
+
+/** The smallest unified diff that names `file`. Fallow takes the file from it and reads both sides itself. */
+export function scopeDiff(file: string): string {
+	return `--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-\n+\n`;
 }
 
 /** The last `STDERR_LINES` lines of `text`. */

@@ -1,19 +1,24 @@
 {
 	"kind": "audit-brief",
-	"schema_version": 19,
+	"protocol_version": 1,
+	"schema_version": 1,
 	"version": "3.59.1",
 	"command": "audit-brief",
 	"verdict": "pass",
 	"changed_files_count": 1,
-	"base_ref": "HEAD",
+	"base_ref": "main",
 	"head_sha": "0000000",
-	"elapsed_ms": 271,
+	"elapsed_ms": 300,
 	"summary": {
-		"dead_code_issues": 0,
+		"dead_code_findings": 0,
 		"dead_code_has_errors": false,
 		"complexity_findings": 0,
 		"max_cyclomatic": null,
-		"duplication_clone_groups": 0
+		"duplication_clone_groups": 0,
+		"invalid_suppression_marker_findings": 0,
+		"invalid_threshold_override_findings": 0,
+		"by_rule": {},
+		"total_findings": 0
 	},
 	"attribution": {
 		"gate": "new-only",
@@ -25,6 +30,10 @@
 		"complexity_worsened": 0,
 		"duplication_introduced": 0,
 		"duplication_inherited": 0,
+		"invalid_suppression_marker_introduced": 0,
+		"invalid_suppression_marker_inherited": 0,
+		"invalid_threshold_override_introduced": 0,
+		"invalid_threshold_override_inherited": 0,
 		"styling_introduced": 0,
 		"styling_inherited": 0,
 		"duplication_demoted": 0,
@@ -41,7 +50,7 @@
 				"signal_key": "contract:packages/payments/src/refund.ts",
 				"blast": 4,
 				"consequence": 12,
-				"expert": [],
+				"expert": ["demo"],
 				"bus_factor_one": true,
 				"internal_consumer_count": 4,
 				"tradeoff": "4 modules outside the diff consume this contract; changing its shape requires coordinating them."
@@ -51,7 +60,7 @@
 	},
 	"triage": {
 		"files": 1,
-		"hunks": 1,
+		"hunks": 2,
 		"net_lines": 0,
 		"risk_class": "low",
 		"review_effort": "glance"
@@ -157,17 +166,29 @@
 		"cycle_introduced": [],
 		"public_api_added": [],
 		"dependency_added": [],
-		"dependency_major_bumped": []
+		"dependency_major_bumped": [],
+		"contract_deltas": {
+			"changed": [],
+			"added": [],
+			"removed": [],
+			"incomplete": []
+		}
 	},
 	"weakening": [],
 	"routing": {
-		"units": []
+		"units": [
+			{
+				"file": "packages/payments/src/refund.ts",
+				"expert": ["demo"],
+				"bus_factor_one": true
+			}
+		]
 	},
 	"dead_code": {
-		"schema_version": 13,
+		"schema_version": 1,
 		"version": "3.59.1",
-		"elapsed_ms": 31,
-		"total_issues": 0,
+		"elapsed_ms": 209,
+		"total_findings": 0,
 		"entry_points": {
 			"total": 6,
 			"sources": {
@@ -175,7 +196,7 @@
 			}
 		},
 		"summary": {
-			"total_issues": 0,
+			"total_findings": 0,
 			"unused_files": 0,
 			"unused_exports": 0,
 			"unused_types": 0,
@@ -207,13 +228,6 @@
 			"type_only_dependencies": 0,
 			"test_only_dependencies": 0,
 			"dev_dependencies_in_production": 0,
-			"circular_dependencies": 0,
-			"re_export_cycles": 0,
-			"package_cycles": 0,
-			"boundary_violations": 0,
-			"boundary_coverage_violations": 0,
-			"boundary_call_violations": 0,
-			"policy_violations": 0,
 			"stale_suppressions": 0,
 			"unused_catalog_entries": 0,
 			"empty_catalog_groups": 0,
@@ -224,64 +238,14 @@
 			"mixed_client_server_barrels": 0,
 			"misplaced_directives": 0,
 			"route_collisions": 0,
-			"dynamic_segment_name_conflicts": 0
+			"dynamic_segment_name_conflicts": 0,
+			"by_rule": {}
 		},
-		"unused_files": [],
-		"unused_exports": [],
-		"unused_types": [],
-		"private_type_leaks": [],
-		"deprecated_exports_in_use": [],
-		"unused_dependencies": [],
-		"unused_dev_dependencies": [],
-		"unused_optional_dependencies": [],
-		"unused_enum_members": [],
-		"unused_class_members": [],
-		"unresolved_imports": [],
-		"unlisted_dependencies": [],
-		"unlisted_binaries": [],
-		"duplicate_exports": [],
-		"type_only_dependencies": [],
-		"test_only_dependencies": [],
-		"dev_dependencies_in_production": [],
-		"circular_dependencies": [],
-		"re_export_cycles": [],
-		"package_cycles": [],
-		"boundary_violations": [],
-		"boundary_coverage_violations": [],
-		"boundary_call_violations": [],
-		"policy_violations": [],
-		"stale_suppressions": [],
-		"unused_catalog_entries": [],
-		"empty_catalog_groups": [],
-		"unresolved_catalog_references": [],
-		"unused_dependency_overrides": [],
-		"misconfigured_dependency_overrides": [],
-		"invalid_client_exports": [],
-		"mixed_client_server_barrels": [],
-		"misplaced_directives": [],
-		"route_collisions": [],
-		"dynamic_segment_name_conflicts": [],
-		"workspace_diagnostics": [
-			{
-				"path": "node_modules",
-				"kind": "node-modules-missing",
-				"message": "'node_modules' does not exist. Package exports and conditional exports cannot be read, framework plugins that activate on an installed package stay inactive, and dependency classification degrades, so imports and dependencies can be misreported. Run npm install / pnpm install / yarn / bun install first.",
-				"degrades_analysis": true
-			},
-			{
-				"path": ".",
-				"kind": "boundaries-not-configured",
-				"message": "No architecture boundaries are configured, so the boundary detector did not run and its violation counts are zero because nothing was measured. Add `boundaries` to the config, or set `boundary-violation` to off to state that the check is not wanted."
-			},
-			{
-				"path": ".",
-				"kind": "rule-packs-not-configured",
-				"message": "No rule packs are configured, so the policy detector did not run and its violation counts are zero because nothing was measured. Add `rulePacks` to the config, or set `policy-violation` to off to state that the check is not wanted."
-			}
-		]
+		"findings": []
 	},
 	"duplication": {
-		"clone_groups": [],
+		"schema_version": 1,
+		"near_clone_groups": [],
 		"clone_families": [],
 		"stats": {
 			"total_files": 2,
@@ -294,10 +258,76 @@
 			"clone_families": 0,
 			"clone_instances": 0,
 			"duplication_percentage": 0.0
+		},
+		"findings": [],
+		"summary": {
+			"by_rule": {},
+			"total_findings": 0
 		}
 	},
-	"complexity": {
-		"findings": [],
+	"branching": {
+		"split_in_place": [],
+		"tolerance": 2,
+		"scope": {
+			"files_both": 1,
+			"files_added": 0,
+			"files_only_in_base": 0,
+			"test_branch_points": 0,
+			"test_functions": 0,
+			"largest_file_share_of_branch_points": 0.0
+		},
+		"branch_points": {
+			"previous": 0,
+			"current": 0,
+			"delta": 0
+		},
+		"functions": {
+			"previous": 3,
+			"current": 3,
+			"delta": 0
+		},
+		"peak_unit_cyclomatic": {
+			"previous": 1,
+			"current": 1,
+			"delta": 0
+		},
+		"branch_points_only_in_base": 0,
+		"cognitive": {
+			"previous": 0,
+			"current": 0,
+			"delta": 0,
+			"nesting_weight_delta": 0
+		},
+		"by_file": [],
+		"by_file_omitted": 0
+	},
+	"test_reach": {
+		"status": "no-tests",
+		"masking": "no-mocks",
+		"total": 1,
+		"counts": {
+			"direct": 0,
+			"transitive": 0,
+			"mocked-only": 0,
+			"none": 0,
+			"none-file": 1,
+			"framework": 0
+		},
+		"exports": [],
+		"exports_omitted": 0
+	},
+	"type_aware": {
+		"enabled": false,
+		"version": null
+	},
+	"_meta": {
+		"telemetry": {
+			"analysis_run_id": "run_8f20e3a0756746a7"
+		}
+	},
+	"exit_code": 0,
+	"health": {
+		"schema_version": 1,
 		"summary": {
 			"files_analyzed": 1,
 			"functions_analyzed": 3,
@@ -308,7 +338,9 @@
 			"max_unit_size_threshold": 60,
 			"severity_critical_count": 0,
 			"severity_high_count": 0,
-			"severity_moderate_count": 0
+			"severity_moderate_count": 0,
+			"by_rule": {},
+			"total_findings": 0
 		},
 		"sections": ["complexity", "vital-signs", "css"],
 		"vital_signs": {
@@ -365,46 +397,41 @@
 			"p95_fan_in": 2,
 			"coupling_high_pct": 0.0,
 			"total_loc": 13
+		},
+		"findings": []
+	},
+	"architecture": {
+		"schema_version": 1,
+		"total_findings": 0,
+		"summary": {
+			"circular_dependencies": 0,
+			"re_export_cycles": 0,
+			"package_cycles": 0,
+			"boundary_violations": 0,
+			"boundary_coverage_violations": 0,
+			"boundary_call_violations": 0,
+			"policy_violations": 0,
+			"total_findings": 0,
+			"by_rule": {}
+		},
+		"findings": []
+	},
+	"workspace_diagnostics": [
+		{
+			"path": "node_modules",
+			"kind": "node-modules-missing",
+			"message": "'node_modules' does not exist. Package exports and conditional exports cannot be read, framework plugins that activate on an installed package stay inactive, and dependency classification degrades, so imports and dependencies can be misreported. Run npm install / pnpm install / yarn / bun install first.",
+			"degrades_analysis": true
+		},
+		{
+			"path": ".",
+			"kind": "boundaries-not-configured",
+			"message": "No architecture boundaries are configured, so the boundary detector did not run and its violation counts are zero because nothing was measured. Add `boundaries` to the config, or set `boundary-violation` to off to state that the check is not wanted."
+		},
+		{
+			"path": ".",
+			"kind": "rule-packs-not-configured",
+			"message": "No rule packs are configured, so the policy detector did not run and its violation counts are zero because nothing was measured. Add `rulePacks` to the config, or set `policy-violation` to off to state that the check is not wanted."
 		}
-	},
-	"branching": {
-		"split_in_place": [],
-		"tolerance": 2,
-		"scope": {
-			"files_both": 1,
-			"files_added": 0,
-			"files_only_in_base": 0,
-			"test_branch_points": 0,
-			"test_functions": 0,
-			"largest_file_share_of_branch_points": 0.0
-		},
-		"branch_points": {
-			"previous": 0,
-			"current": 0,
-			"delta": 0
-		},
-		"functions": {
-			"previous": 3,
-			"current": 3,
-			"delta": 0
-		},
-		"peak_unit_cyclomatic": {
-			"previous": 1,
-			"current": 1,
-			"delta": 0
-		},
-		"branch_points_only_in_base": 0,
-		"cognitive": {
-			"previous": 0,
-			"current": 0,
-			"delta": 0,
-			"nesting_weight_delta": 0
-		},
-		"by_file": [],
-		"by_file_omitted": 0
-	},
-	"contract_delta": {
-		"complete": true,
-		"exports": []
-	}
+	]
 }
