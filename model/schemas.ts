@@ -1,0 +1,250 @@
+// The shapes the plugin stores and serves. Data only: every facet imports them.
+//
+// A crossing's state is one union (`CrossingState`): each state carries what it needs and nothing can disagree.
+//
+//   open ──hold──▶ held ──adopt──▶ adopting ──consumer edits the file──▶ aligned
+//    │              │ └──proceed──▶ proceeded
+//    │              └──ask────▶ asked ──adopt / proceed──▶ adopting / proceeded
+//    └──tell (gate in "tell" mode)──▶ adopting
+//
+// A person's "proceed" keeps the crossing in view: it blocks "Clear to land" until the change is gone.
+
+import { arr, bool, int, lit, map, nul, num, obj, oneOf, type Static, str, union } from "@earendil-works/pi-roam/v1";
+
+/** How the gate acts on a crossing. */
+export const GateMode = oneOf("tell", "ask", "off");
+export type GateMode = Static<typeof GateMode>;
+
+/** The agent tools, each with its switch. */
+export const TOOL_NAMES = ["reach", "crossings", "rules", "brief"] as const;
+export type ToolName = (typeof TOOL_NAMES)[number];
+
+/** The settings of a project's Commons. */
+export const Settings = obj({
+	gate: GateMode,
+	/** The branch or ref that claims are measured against. */
+	base: str({ min: 1, max: 200 }),
+	/** Whether Private sessions join the Commons (off: they stay out). */
+	privateSessions: bool(),
+	tools: obj({ reach: bool(), crossings: bool(), rules: bool(), brief: bool() }),
+});
+export type Settings = Static<typeof Settings>;
+
+export const DEFAULT_SETTINGS: Settings = {
+	gate: "tell",
+	base: "main",
+	privateSessions: false,
+	tools: { reach: true, crossings: true, rules: true, brief: true },
+};
+
+/** One export whose contract changed (the adapter's `ContractChange`, stored). */
+export const Change = obj({
+	file: str(),
+	export: str(),
+	before: union([str(), nul()]),
+	after: union([str(), nul()]),
+	line: union([int(), nul()]),
+	consumers: arr(str()),
+	status: oneOf("changed", "added", "removed", "incomplete"),
+});
+export type Change = Static<typeof Change>;
+
+/** The state of the last Fallow run of a repository root. */
+export const RunStatus = union([
+	obj({ kind: lit("idle") }),
+	obj({ kind: lit("ok"), version: str(), complete: bool() }),
+	obj({ kind: lit("no-fallow") }),
+	obj({ kind: lit("unsupported"), version: str() }),
+	obj({ kind: lit("not-repository") }),
+	obj({ kind: lit("failed"), message: str(), output: str() }),
+]);
+export type RunStatus = Static<typeof RunStatus>;
+
+/** A repository root on a machine, and what Fallow said about it last. */
+export const Root = obj({
+	machine: str(),
+	root: str(),
+	status: RunStatus,
+	/** The workspaces (packages) of the project, relative to the root. */
+	packages: arr(str()),
+	/** The contract changes of the last good run. */
+	changes: arr(Change),
+	/** When the last run ended (ms since the epoch); `null`: none yet. */
+	ranAt: union([num(), nul()]),
+	/** Since when a run waits or goes on; `null`: none. */
+	runningSince: union([num(), nul()]),
+	/** The first claim after the last run; `null`: the reach is current. */
+	dirtySince: union([num(), nul()]),
+});
+export type Root = Static<typeof Root>;
+
+/** A person who works in a session (the author of its latest input). */
+export const Person = obj({ person: str(), name: str() });
+export type Person = Static<typeof Person>;
+
+/** A file that a session changed through the tools. */
+export const ClaimedFile = obj({ tool: str(), at: num(), conversation: str() });
+
+/** A session in the Commons: its name and its claim. */
+export const SessionRow = obj({
+	name: str(),
+	private: bool(),
+	person: union([Person, nul()]),
+	/** A, B, C, ...: given in the order sessions first claim a file. */
+	letter: str(),
+	/** The root key (`machine:root`) of its claims; `null`: none known yet. */
+	root: union([str(), nul()]),
+	files: map(ClaimedFile),
+});
+export type SessionRow = Static<typeof SessionRow>;
+
+export const CrossingState = union([
+	obj({ kind: lit("open") }),
+	obj({ kind: lit("held"), conversation: str(), request: str() }),
+	obj({ kind: lit("asked"), person: str(), request: str() }),
+	obj({ kind: lit("adopting"), by: str() }),
+	obj({ kind: lit("aligned"), by: str(), at: num() }),
+	obj({ kind: lit("proceeded"), by: str(), at: num() }),
+]);
+export type CrossingState = Static<typeof CrossingState>;
+
+/** A crossing: session `changer` changed the contract of `export`; session `consumer` changes `file`, which uses it. */
+export const CrossingRow = obj({
+	id: str(),
+	changer: str(),
+	consumer: str(),
+	file: str(),
+	export: str(),
+	changedFile: str(),
+	before: union([str(), nul()]),
+	after: union([str(), nul()]),
+	line: union([int(), nul()]),
+	/** The other files in the reach of the change. */
+	others: arr(str()),
+	state: CrossingState,
+	/** The conversations of the consumer that the gate told already: it tells each one time. */
+	told: arr(str()),
+	since: num(),
+	/** Found on a reach that is older than the last claim. */
+	stale: bool(),
+});
+export type CrossingRow = Static<typeof CrossingRow>;
+
+/** All that a project's Commons keeps. */
+export const Store = obj({
+	sessions: map(SessionRow),
+	roots: map(Root),
+	crossings: map(CrossingRow),
+	/** The number of letters given so far. */
+	letters: int({ min: 0 }),
+});
+export type Store = Static<typeof Store>;
+
+export const EMPTY_STORE: Store = { sessions: {}, roots: {}, crossings: {}, letters: 0 };
+
+// What people read: the board.
+
+/** A session on the board, as one reader may see it. */
+export const SessionView = obj({
+	session: str(),
+	letter: str(),
+	/** `null` for a Private session: the reader sees "a private session". */
+	name: union([str(), nul()]),
+	person: union([str(), nul()]),
+});
+export type SessionView = Static<typeof SessionView>;
+
+/** A cell of a strip: the session claims files in the package, or its reach is there, or neither. */
+export const Cell = oneOf("claim", "reach", "none");
+export type Cell = Static<typeof Cell>;
+
+export const Strip = obj({
+	who: SessionView,
+	/** The claim and reach paths; empty for a Private session. */
+	claim: arr(str()),
+	reach: arr(str()),
+	claimCount: int({ min: 0 }),
+	reachCount: int({ min: 0 }),
+	cells: arr(Cell),
+	/** The packages (indexes into `packages`) where a crossing is. */
+	crossingCells: arr(int({ min: 0 })),
+	bay: oneOf("crossing", "working", "clear"),
+	/** Its place in the landing order (1, 2, ...); `null`: none. */
+	order: union([int({ min: 1 }), nul()]),
+	/** The exports that the session changed. */
+	changed: arr(str()),
+});
+export type Strip = Static<typeof Strip>;
+
+export const CrossingView = obj({
+	id: str(),
+	changer: SessionView,
+	consumer: SessionView,
+	file: union([str(), nul()]),
+	export: str(),
+	changedFile: union([str(), nul()]),
+	line: union([int(), nul()]),
+	before: union([str(), nul()]),
+	after: union([str(), nul()]),
+	others: arr(str()),
+	state: CrossingState,
+	since: num(),
+	stale: bool(),
+});
+export type CrossingView = Static<typeof CrossingView>;
+
+/** The state of the board's head. */
+export const BoardStatus = obj({
+	run: RunStatus,
+	ranAt: union([num(), nul()]),
+	running: bool(),
+	dirtySince: union([num(), nul()]),
+});
+export type BoardStatus = Static<typeof BoardStatus>;
+
+export const Board = obj({
+	status: BoardStatus,
+	gate: GateMode,
+	packages: arr(str()),
+	strips: arr(Strip),
+	crossings: arr(CrossingView),
+	/** Contract changes that Fallow could not fully read (status `incomplete`), as `file:export`. */
+	incomplete: arr(str()),
+});
+export type Board = Static<typeof Board>;
+
+// What the agents' gate reads: the index. A lookup is one pass over the entries of one file.
+
+export const IndexEntry = obj({
+	/** The consumer file: a path relative to the root. */
+	file: str(),
+	changer: SessionView,
+	export: str(),
+	changedFile: union([str(), nul()]),
+	before: union([str(), nul()]),
+	after: union([str(), nul()]),
+	line: union([int(), nul()]),
+	others: arr(str()),
+});
+export type IndexEntry = Static<typeof IndexEntry>;
+
+export const IndexCrossing = obj({
+	id: str(),
+	changer: str(),
+	consumer: str(),
+	file: str(),
+	export: str(),
+	state: CrossingState,
+	told: arr(str()),
+});
+export type IndexCrossing = Static<typeof IndexCrossing>;
+
+export const GateIndex = obj({
+	mode: GateMode,
+	/** Whether Fallow gives a contract delta here; without one the gate passes every call. */
+	supported: bool(),
+	roots: arr(obj({ machine: str(), root: str() })),
+	entries: arr(IndexEntry),
+	crossings: arr(IndexCrossing),
+});
+export type GateIndex = Static<typeof GateIndex>;

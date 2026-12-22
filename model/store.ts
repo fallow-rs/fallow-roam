@@ -1,0 +1,310 @@
+// The Commons' store changes, each a pure function from a store to the next one: claims from the tool hooks, Fallow's
+// runs, and the crossings that follow from both. The server applies them in one write each.
+
+import type { ContractChange } from "../fallow/contract-source.ts";
+import { type CrossingEvent, step } from "./crossing.ts";
+import { rootKey } from "./paths.ts";
+import type { Change, CrossingRow, Person, Root, RunStatus, SessionRow, Store } from "./schemas.ts";
+
+/** The most files a session's claim keeps. A claim past it keeps its newest files; the board shows the count. */
+export const CLAIM_MAX = 2_000;
+
+/** A file that a session's tool call changed, as the worker reports it, the path already relative to `root`. */
+export type Claim = {
+	readonly session: string;
+	readonly name: string;
+	readonly private: boolean;
+	readonly person: Person | null;
+	readonly conversation: string;
+	readonly tool: string;
+	readonly machine: string;
+	readonly root: string;
+	readonly file: string;
+	readonly at: number;
+};
+
+/** The letter of the n-th session: A to Z, then AA, AB, ... */
+export function letterOf(n: number): string {
+	let text = "";
+	let i = n;
+	do {
+		text = String.fromCharCode(65 + (i % 26)) + text;
+		i = Math.floor(i / 26) - 1;
+	} while (i >= 0);
+	return text;
+}
+
+/** The store with `claim` recorded, the root marked dirty, and adopting crossings of that file aligned. */
+export function claim(store: Store, claim: Claim): Store {
+	const key = rootKey(claim.machine, claim.root);
+	const before = store.sessions[claim.session];
+	let letters = store.letters;
+	const letter = before?.letter ?? letterOf(letters++);
+	const files = {
+		...(before?.files ?? {}),
+		[claim.file]: { tool: claim.tool, at: claim.at, conversation: claim.conversation },
+	};
+	const session: SessionRow = {
+		name: claim.name,
+		private: claim.private,
+		person: claim.person ?? before?.person ?? null,
+		letter,
+		root: key,
+		files: capped(files),
+	};
+	const root: Root = store.roots[key] ?? newRoot(claim.machine, claim.root);
+	const crossings = { ...store.crossings };
+	for (const [id, row] of Object.entries(store.crossings))
+		if (row.consumer === claim.session && row.file === claim.file)
+			crossings[id] = { ...row, state: step(row.state, { kind: "edited", at: claim.at }) };
+	return {
+		sessions: { ...store.sessions, [claim.session]: session },
+		roots: { ...store.roots, [key]: { ...root, dirtySince: root.dirtySince ?? claim.at } },
+		crossings,
+		letters,
+	};
+}
+
+function capped(files: SessionRow["files"]): SessionRow["files"] {
+	const entries = Object.entries(files);
+	if (entries.length <= CLAIM_MAX) return files;
+	return Object.fromEntries(entries.sort((a, b) => b[1].at - a[1].at).slice(0, CLAIM_MAX));
+}
+
+export function newRoot(machine: string, root: string): Root {
+	return {
+		machine,
+		root,
+		status: { kind: "idle" },
+		packages: [],
+		changes: [],
+		ranAt: null,
+		runningSince: null,
+		dirtySince: null,
+	};
+}
+
+/** The store with a run of root `key` started at `at`. */
+export function started(store: Store, key: string, at: number): Store {
+	const root = store.roots[key];
+	if (root === undefined) return store;
+	return { ...store, roots: { ...store.roots, [key]: { ...root, runningSince: at } } };
+}
+
+/** What a run of a root found. */
+export type RunOutcome =
+	| {
+			readonly kind: "delta";
+			readonly version: string;
+			readonly complete: boolean;
+			readonly changes: readonly ContractChange[];
+			readonly packages: readonly string[];
+	  }
+	| { readonly kind: "status"; readonly status: Exclude<RunStatus, { kind: "ok" } | { kind: "idle" }> };
+
+/**
+ * The store after a run of root `key` that started at `startedAt` and ended at `at`. A good run replaces the changes
+ * and finds the crossings again. A failed run keeps the last good changes, which then count as stale.
+ */
+export function ran(store: Store, key: string, outcome: RunOutcome, startedAt: number, at: number): Store {
+	const root = store.roots[key];
+	if (root === undefined) return store;
+	// A claim during the run keeps the root dirty: the next run reads it.
+	const dirtySince = root.dirtySince !== null && root.dirtySince > startedAt ? root.dirtySince : null;
+	if (outcome.kind === "status") {
+		const next: Root = {
+			...root,
+			status: outcome.status,
+			runningSince: null,
+			ranAt: at,
+			dirtySince: root.dirtySince,
+		};
+		// Without a contract delta no crossing can be known: the ones from a contract delta stay, marked stale.
+		const crossings = Object.fromEntries(
+			Object.entries(store.crossings).map(([id, row]) => [
+				id,
+				rootOfCrossing(store, row) === key ? { ...row, stale: true } : row,
+			]),
+		);
+		return { ...store, roots: { ...store.roots, [key]: next }, crossings };
+	}
+	const next: Root = {
+		...root,
+		status: { kind: "ok", version: outcome.version, complete: outcome.complete },
+		packages: [...outcome.packages],
+		changes: outcome.changes.map((change) => ({ ...change, consumers: [...change.consumers] })),
+		runningSince: null,
+		ranAt: at,
+		dirtySince,
+	};
+	const withRoot: Store = { ...store, roots: { ...store.roots, [key]: next } };
+	return { ...withRoot, crossings: crossingsOf(withRoot, at) };
+}
+
+function rootOfCrossing(store: Store, row: CrossingRow): string | null {
+	return store.sessions[row.changer]?.root ?? null;
+}
+
+/** The changes that a session made: those of its root whose file it claims. Only `changed` and `removed` break callers. */
+export function changesOf(store: Store, session: string): readonly Change[] {
+	const row = store.sessions[session];
+	if (row === undefined || row.root === null) return [];
+	const root = store.roots[row.root];
+	if (root === undefined) return [];
+	return root.changes.filter((change) => change.file in row.files);
+}
+
+/** Whether `change` can break a consumer. */
+export function breaking(change: Change): boolean {
+	return change.status === "changed" || change.status === "removed";
+}
+
+/** The id of the crossing of `changer`'s `export` with `consumer`'s `file`. */
+export function crossingId(changer: string, consumer: string, file: string, exported: string): string {
+	return [changer, consumer, file, exported].join("|");
+}
+
+/**
+ * The crossings that the claims and the changes give now: a consumer session that claims a file in the reach of a
+ * breaking change of another session. A crossing found earlier keeps its state; one whose change is gone goes, unless
+ * it is aligned. A crossing the gate made (the consumer had not claimed the file yet) stays while its change is there.
+ */
+export function crossingsOf(store: Store, at: number): Store["crossings"] {
+	const next: Record<string, CrossingRow> = {};
+	const live = new Map<string, { changer: string; change: Change }>();
+	for (const changer of Object.keys(store.sessions))
+		for (const change of changesOf(store, changer).filter(breaking))
+			live.set(`${changer}|${change.export}|${change.file}`, { changer, change });
+	for (const { changer, change } of live.values())
+		for (const [consumer, row] of Object.entries(store.sessions)) {
+			if (consumer === changer) continue;
+			for (const file of change.consumers) {
+				if (!(file in row.files)) continue;
+				const id = crossingId(changer, consumer, file, change.export);
+				next[id] = rowOf(store.crossings[id], { changer, consumer, file, change, at });
+			}
+		}
+	for (const [id, row] of Object.entries(store.crossings)) {
+		if (id in next) continue;
+		const still = live.get(`${row.changer}|${row.export}|${row.changedFile}`);
+		if (still !== undefined)
+			next[id] = rowOf(row, {
+				changer: row.changer,
+				consumer: row.consumer,
+				file: row.file,
+				change: still.change,
+				at,
+			});
+		else if (row.state.kind === "aligned") next[id] = row;
+	}
+	return next;
+}
+
+function rowOf(
+	old: CrossingRow | undefined,
+	{
+		changer,
+		consumer,
+		file,
+		change,
+		at,
+	}: { changer: string; consumer: string; file: string; change: Change; at: number },
+): CrossingRow {
+	return {
+		id: crossingId(changer, consumer, file, change.export),
+		changer,
+		consumer,
+		file,
+		export: change.export,
+		changedFile: change.file,
+		before: change.before,
+		after: change.after,
+		line: change.line,
+		others: change.consumers.filter((other) => other !== file),
+		state: old?.state ?? { kind: "open" },
+		told: old?.told ?? [],
+		since: old?.since ?? at,
+		stale: false,
+	};
+}
+
+/** Who a session is, as its worker reports it. */
+export type SessionInfo = {
+	readonly session: string;
+	readonly name: string;
+	readonly private: boolean;
+	readonly person: Person | null;
+	readonly machine: string;
+	readonly root: string;
+};
+
+/** The store with `info`'s session known, with no claim yet if it is new. */
+export function known(store: Store, info: SessionInfo): Store {
+	const before = store.sessions[info.session];
+	if (before !== undefined)
+		return {
+			...store,
+			sessions: {
+				...store.sessions,
+				[info.session]: { ...before, name: info.name, private: info.private, person: info.person ?? before.person },
+			},
+		};
+	const row: SessionRow = {
+		name: info.name,
+		private: info.private,
+		person: info.person,
+		letter: letterOf(store.letters),
+		root: rootKey(info.machine, info.root),
+		files: {},
+	};
+	return { ...store, sessions: { ...store.sessions, [info.session]: row }, letters: store.letters + 1 };
+}
+
+/**
+ * The crossing that the gate found for a call of session `consumer` on `file`, made if it is new (the consumer has not
+ * claimed the file yet). `undefined` when the change is gone.
+ */
+export function ensureCrossing(
+	store: Store,
+	args: { readonly changer: string; readonly consumer: SessionInfo; readonly file: string; readonly export: string },
+	at: number,
+): { readonly store: Store; readonly row: CrossingRow | undefined } {
+	const id = crossingId(args.changer, args.consumer.session, args.file, args.export);
+	const existing = store.crossings[id];
+	if (existing !== undefined) return { store, row: existing };
+	const change = changesOf(store, args.changer).find(
+		(one) => breaking(one) && one.export === args.export && one.consumers.includes(args.file),
+	);
+	if (change === undefined) return { store, row: undefined };
+	const withConsumer = known(store, args.consumer);
+	const row = rowOf(undefined, {
+		changer: args.changer,
+		consumer: args.consumer.session,
+		file: args.file,
+		change,
+		at,
+	});
+	return { store: { ...withConsumer, crossings: { ...withConsumer.crossings, [id]: row } }, row };
+}
+
+/** The store with `event` applied to crossing `id`; `told` adds the conversation the gate told. */
+export function crossingEvent(store: Store, id: string, event: CrossingEvent, told?: string): Store {
+	const row = store.crossings[id];
+	if (row === undefined) return store;
+	const next: CrossingRow = {
+		...row,
+		state: step(row.state, event),
+		told: told === undefined || row.told.includes(told) ? row.told : [...row.told, told],
+	};
+	return { ...store, crossings: { ...store.crossings, [id]: next } };
+}
+
+/** The store with session `session` and its crossings gone (the session was archived or removed). */
+export function forget(store: Store, session: string): Store {
+	if (!(session in store.sessions)) return store;
+	const { [session]: _gone, ...sessions } = store.sessions;
+	const crossings = Object.fromEntries(
+		Object.entries(store.crossings).filter(([, row]) => row.changer !== session && row.consumer !== session),
+	);
+	return { ...store, sessions, crossings };
+}
