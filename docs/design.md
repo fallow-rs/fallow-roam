@@ -102,7 +102,7 @@ A Viewer sees the card without buttons and the sentence "Jonas or another Partic
 | Error: CLI not found | One block in place of the bays: "Fallow is not installed on This device." A code line `npm install -g fallow`, and a button "Ask Pi to install it" that puts that request in the composer. The gate is off and says so. |
 | Error: run failed or timed out | The last good state stays, marked stale. One line with the exit code and "Show output" (stderr, 20 lines maximum). The gate fails open. |
 | Error: old CLI version | "Fallow 3.40 has no review brief. Version 3.57 or later is necessary." The board shows claims only. |
-| Monorepo | Cells are workspaces (`fallow list --workspaces`). A filter above the bays narrows the board to the workspaces of the reader. The claim list groups files by workspace. |
+| Monorepo | Cells are workspaces (`fallow project workspaces`). A filter above the bays narrows the board to the workspaces of the reader. The claim list groups files by workspace. |
 | Non-TypeScript repository | No reach. The board shows claims from the tool hooks and same-file overlaps only. Head: "Fallow reads TypeScript and JavaScript. This project has 0 such files, so the board shows claims only." For Rust: "Limited mode" until `cargo-fallow` support is verified. |
 | Unclaimed changes | A strip without a letter at the end of Working: "3 files changed outside the tools". It lists the files from `git status` that no session claims. |
 | Private session on the other side | The crossing shows "a private session" with no name, no path and no code. Choices: "Ask its owner" only. |
@@ -116,7 +116,7 @@ Roam shows one view at a time on a phone, with a strip of tabs above it (`apps/r
 - A strip has two rows: name, people and state on row 1; counts and cells on row 2.
 - The column heads stay, because the cells stay right-aligned.
 - The crossing detail stacks: their contract above your call.
-- The primary choice has a height of 30 px in the prototype. In the product it takes the Roam button size for touch (44 px target).
+- The primary choice has a height of 30 px in the prototype. In the product, each button of a card is 44 px high at least. The buttons of Roam are 32 px high, so the plugin sets this height.
 - The Inbox is the main entry on a phone. A decision card must work without the board: question, blast, two buttons, a note field.
 
 ### 4.5 Settings face

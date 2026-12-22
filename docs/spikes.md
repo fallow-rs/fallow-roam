@@ -104,27 +104,27 @@ contract delta, the plugin says that it needs a newer Fallow and raises no cross
 ### With the contract deltas of fallow-rs/fallow#7200
 
 That change adds `deltas.contract_deltas` to the brief, with the arrays `changed`, `added`, `removed` and `incomplete`.
-It was open when this record was written, so details can change. Measured on `demo/harbourline` with a debug build of
-commit `7a9fa7e6e`:
+It was open when this record was written, so details can change. Measured on `demo/harbourline` with commit
+`bbbf35bd6`:
 
 | State of the work tree | Result |
 | --- | --- |
 | New parameter on `quoteRefund` | 1 entry in `changed`, with both signatures and 4 consumers |
 | Body only | Four empty arrays |
-| New parameter, and an edit in the consumer `refund-dialog.tsx` | 1 entry in `changed`, with **3** consumers |
-| The same, with `--diff-file` that names `refund.ts` only | 1 entry in `changed`, with 4 consumers |
-| `refund.ts` deleted | 1 entry in `removed`, with **no** consumers |
-| No file changed | **No** `contract_deltas` field |
+| New parameter, and an edit in the consumer `refund-dialog.tsx` | 1 entry in `changed`, with 3 files in `consumers` and 1 in `consumers_in_diff` |
+| `refund.ts` deleted | 1 entry in `removed`, with its consumers |
+| No file changed | Four empty arrays |
 
-A consumer that is in the diff itself is not in the list. This is correct for a review, but not for the plugin: the
-crossing would go away at the edit that it is about. Thus the plugin runs one more brief for each changed file that a
-session claims, limited to that file. It does this only when more than one file changed. One such run took 0.6 s.
+A consumer that is in the diff itself is in `consumers_in_diff`. The plugin reads both lists: without the second one,
+the crossing would go away at the edit that it is about. An earlier commit (`7a9fa7e6e`) did not have that list, so the
+plugin ran one more brief for each changed file. Now one brief is sufficient.
 
-A deleted file has no consumers in the brief, so the plugin cannot hold an edit for it. The removal of one export from
-a file that stays does have its consumers.
+The plugin looks for the field, not for a version number: the build above still reports version 3.59.1. A missing field
+means that the installed Fallow is too old.
 
-The plugin looks for the field, not for a version number: the build above still reports version 3.59.1. When no file
-changed, a missing field says nothing about the version, so the plugin reads it as no change.
+This Fallow refuses `fallow workspaces` with exit code 2. Its error is JSON on stdout, not on stderr. The plugin uses
+`fallow project workspaces`. The stand-in of the demo refuses each command and flag that it does not know, as the real
+program does. `test/commands.test.ts` runs each command of the plugin against the stand-in or against `FALLOW_BIN`.
 
 ## Decisions from the spikes
 
