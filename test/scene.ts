@@ -54,6 +54,8 @@ export type SceneOptions = {
 	readonly gate: GateMode;
 	readonly fallow?: FallowKind;
 	readonly privateSessions?: boolean;
+	/** Adds files to the repository before its first commit. */
+	readonly prepare?: (folder: string) => void;
 };
 
 /** Who each step acts as, when it is not the owner. */
@@ -87,7 +89,7 @@ export class Scene {
 	async #start(options: SceneOptions): Promise<void> {
 		this.#temp = await mkdtemp(join(tmpdir(), "commons-"));
 		const folder = join(this.#temp, "harbourline");
-		prepareRepository(folder);
+		prepareRepository(folder, options.prepare);
 		this.folder = ids.folder(folder);
 		const fallow = options.fallow ?? "delta";
 		// The machine's commands run in this process's environment: the stand-in goes first on PATH.
@@ -154,6 +156,19 @@ export class Scene {
 		const folder = join(this.#temp, name);
 		execFileSync("git", ["worktree", "add", "--quiet", "-b", name, folder], { cwd: this.folder });
 		return folder;
+	}
+
+	/** The files that differ from the first commit, Fallow's cache left out, sorted. */
+	changedFiles(): string[] {
+		return execFileSync("git", ["status", "--porcelain=v1", "--untracked-files=all", "-z"], {
+			cwd: this.folder,
+			encoding: "utf8",
+		})
+			.split("\0")
+			.filter((line) => line !== "")
+			.map((line) => line.slice(3))
+			.filter((file) => !file.startsWith(".fallow/"))
+			.sort();
 	}
 
 	async #session(name: string, script: readonly string[], { folder, by: maker }: SessionOptions): Promise<SessionId> {

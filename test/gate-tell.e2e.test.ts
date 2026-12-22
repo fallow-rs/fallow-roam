@@ -41,6 +41,7 @@ it("tell: the gate tells the agent the new contract one time, then the edit goes
 		[a, b],
 		"A lands before B",
 	);
+	assert.deepEqual(scene.changedFiles(), [DIALOG, "packages/payments/src/refund.ts"], "nothing else is written");
 });
 
 it("holds the first edit of a session in a second work tree of the repository", async () => {
