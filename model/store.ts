@@ -100,7 +100,12 @@ export type RunOutcome =
 			readonly changes: readonly ContractChange[];
 			readonly packages: readonly string[];
 	  }
-	| { readonly kind: "status"; readonly status: Exclude<RunStatus, { kind: "ok" } | { kind: "idle" }> };
+	| {
+			readonly kind: "status";
+			readonly status: Exclude<RunStatus, { kind: "ok" } | { kind: "idle" }>;
+			/** The workspaces, when the run read them. */
+			readonly packages?: readonly string[];
+	  };
 
 /**
  * The store after a run of root `key` that started at `startedAt` and ended at `at`. A good run replaces the changes
@@ -115,6 +120,7 @@ export function ran(store: Store, key: string, outcome: RunOutcome, startedAt: n
 		const next: Root = {
 			...root,
 			status: outcome.status,
+			packages: outcome.packages === undefined ? root.packages : [...outcome.packages],
 			runningSince: null,
 			ranAt: at,
 			dirtySince: root.dirtySince,
@@ -297,6 +303,20 @@ export function crossingEvent(store: Store, id: string, event: CrossingEvent, to
 		told: told === undefined || row.told.includes(told) ? row.told : [...row.told, told],
 	};
 	return { ...store, crossings: { ...store.crossings, [id]: next } };
+}
+
+/** The store with `conversation` told about crossing `id`: the gate holds no more calls of it for that crossing. */
+export function markTold(store: Store, id: string, conversation: string): Store {
+	const row = store.crossings[id];
+	if (row === undefined || row.told.includes(conversation)) return store;
+	return { ...store, crossings: { ...store.crossings, [id]: { ...row, told: [...row.told, conversation] } } };
+}
+
+/** The store without its Private sessions (the settings no longer let them join). */
+export function forgetPrivate(store: Store): Store {
+	let next = store;
+	for (const [session, row] of Object.entries(store.sessions)) if (row.private) next = forget(next, session);
+	return next;
 }
 
 /** The store with session `session` and its crossings gone (the session was archived or removed). */

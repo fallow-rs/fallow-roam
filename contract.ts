@@ -1,0 +1,232 @@
+// The Commons of a project: one configuration thing per place (`override`), made by a person. The sessions below it
+// hold it as agents: its part installs the gate and the agent tools there, and their workers report each file their
+// tools change. People read the board; the agents' gate reads the index. Both are made from one store on the server.
+//
+// Data only: every facet imports it.
+
+import {
+	arr,
+	bool,
+	editor,
+	int,
+	lit,
+	method,
+	nul,
+	obj,
+	oneOf,
+	opt,
+	participant,
+	type Static,
+	str,
+	union,
+	viewer,
+} from "@earendil-works/pi-roam/v1";
+import { messages } from "./messages.ts";
+import { Board, GateIndex, GateMode, Person, Settings, TOOL_NAMES } from "./model/schemas.ts";
+import { commonsPlugin } from "./plugin.ts";
+
+export { messages } from "./messages.ts";
+
+/** An agent tool's switch. */
+export const ToolName = oneOf(...TOOL_NAMES);
+
+/** Who a session is, as its worker reports it with each call. */
+const SessionFields = {
+	/** The session's name. */
+	name: str({ max: 200 }),
+	/** Whether the session is Private. */
+	private: bool(),
+	/** The person of the session's latest input; `null`: none known. */
+	person: union([Person, nul()]),
+};
+
+/** A file that a tool of the session changed (`edit` or `write`), with where it ran. */
+export const Report = obj({
+	...SessionFields,
+	conversation: str({ max: 200 }),
+	tool: str({ max: 100 }),
+	machine: str({ max: 200 }),
+	/** The folder the conversation works in. */
+	folder: str({ max: 4096 }),
+	/** The path as the tool got it: relative to `folder`, or full. */
+	path: str({ max: 4096 }),
+});
+export type Report = Static<typeof Report>;
+
+/** A choice of a person on the crossing card. */
+export const Choice = oneOf("adopt", "ask", "proceed");
+export type Choice = Static<typeof Choice>;
+
+/** What the gate did about a crossing, or what a person answered. */
+export const GateEvent = union([
+	/** The gate parked the call on the crossing card `request`. */
+	obj({ kind: lit("hold"), request: str({ max: 200 }) }),
+	/** The gate told the agent the new contract (gate "tell"). */
+	obj({ kind: lit("tell") }),
+	/** A person answered the card. For "ask" the server asks the owner of the change. */
+	obj({ kind: lit("answer"), choice: Choice, by: str({ max: 200 }) }),
+	/** The card or the question ended with no answer: the gate let the call pass. */
+	obj({ kind: lit("released") }),
+	/** The gate let a call go after a decision: it holds no more calls of this conversation for the crossing. */
+	obj({ kind: lit("told") }),
+]);
+export type GateEvent = Static<typeof GateEvent>;
+
+/** A crossing that the gate found for a call of the calling session. */
+export const Cross = obj({
+	...SessionFields,
+	conversation: str({ max: 200 }),
+	machine: str({ max: 200 }),
+	/** The repository root of the call. */
+	root: str({ max: 4096 }),
+	/** The consumer file, relative to the root. */
+	file: str({ max: 4096 }),
+	/** The session that changed the contract. */
+	changer: str({ max: 200 }),
+	export: str({ max: 500 }),
+	event: GateEvent,
+});
+export type Cross = Static<typeof Cross>;
+
+/** The crossing after a gate event: `null` when its change is gone. */
+export const Crossed = union([obj({ id: str(), state: str() }), nul()]);
+
+/** How a Fallow run on a machine ended, for an agent tool. */
+export const ToolRun = oneOf("ok", "no-fallow", "not-repository", "failed", "unreachable");
+
+/** One file's rules (`fallow guard`). */
+export const GuardFile = obj({
+	path: str(),
+	zone: union([str(), nul()]),
+	allowedZones: arr(str()),
+	forbiddenCalls: arr(str()),
+	rules: int({ min: 0 }),
+	notes: arr(str()),
+});
+
+/** The rules of some files before an edit. */
+export const Rules = obj({ run: ToolRun, message: str(), files: arr(GuardFile) });
+export type Rules = Static<typeof Rules>;
+
+/** Where an agent tool runs: the machine and folder of the calling conversation. */
+const WhereFields = { machine: str({ max: 200 }), folder: str({ max: 4096 }) };
+export const Where = obj(WhereFields);
+
+/** One contract change, for an agent tool. */
+export const ChangeRow = obj({
+	file: str(),
+	export: str(),
+	status: str(),
+	before: union([str(), nul()]),
+	after: union([str(), nul()]),
+	line: union([int(), nul()]),
+	consumers: arr(str()),
+});
+
+/** Fallow's brief of the working tree, in short. */
+export const Brief = obj({
+	run: ToolRun,
+	message: str(),
+	version: union([str(), nul()]),
+	verdict: union([str(), nul()]),
+	changedFiles: int({ min: 0 }),
+	decisions: arr(str()),
+	/** Whether this Fallow gives a contract delta. */
+	contracts: oneOf("delta", "unsupported", "invalid", "none"),
+	changes: arr(ChangeRow),
+});
+export type Brief = Static<typeof Brief>;
+
+/** The Commons of a project. */
+export const BoardKind = commonsPlugin.thing("board", {
+	version: 1,
+	make: { atLeast: editor, for: "people" },
+	override: true,
+	state: { settings: Settings, board: Board, index: GateIndex },
+	methods: {
+		setGate: method(obj({ gate: GateMode })),
+		setBase: method(obj({ base: str({ min: 1, max: 200 }) })),
+		setPrivateSessions: method(obj({ on: bool() })),
+		switchTool: method(obj({ tool: ToolName, on: bool() })),
+		refresh: method(obj({})),
+		report: method(Report),
+		cross: method(Cross, Crossed),
+		rules: method(obj({ ...WhereFields, files: arr(str({ max: 4096 }), { max: 20 }) }), Rules),
+		brief: method(Where, Brief),
+	},
+	ticks: {
+		read: { label: messages.message("tickRead"), gives: ["settings", "board"], atLeast: viewer },
+		work: {
+			label: messages.message("tickWork"),
+			for: "agents",
+			gives: ["read", "index", "report", "cross", "rules", "brief"],
+			atLeast: participant,
+		},
+		configure: {
+			label: messages.message("tickConfigure"),
+			for: "people",
+			gives: ["read", "setGate", "setBase", "setPrivateSessions", "switchTool", "refresh"],
+			atLeast: editor,
+		},
+	},
+	input: obj({ gate: opt(GateMode), base: opt(str({ min: 1, max: 200 })) }),
+});
+
+/** The crossing card: a person in the consumer session decides before the held edit runs. */
+export const CrossingInput = obj({
+	crossing: str(),
+	/** The session that changed the contract: `null` name for a Private one. */
+	changer: obj({ letter: str(), name: union([str(), nul()]), person: union([str(), nul()]) }),
+	export: str(),
+	changedFile: union([str(), nul()]),
+	line: union([int(), nul()]),
+	before: union([str(), nul()]),
+	after: union([str(), nul()]),
+	others: int({ min: 0 }),
+	/** The held call. */
+	call: obj({ tool: str(), file: str(), excerpt: str({ max: 2000 }) }),
+	/** Whether the owner can be asked (a person is known). */
+	askable: bool(),
+});
+export type CrossingInput = Static<typeof CrossingInput>;
+
+export const CrossingRequest = commonsPlugin.request("crossing", {
+	version: 1,
+	input: CrossingInput,
+	answer: obj({ choice: Choice }),
+	answeredBy: { atLeast: participant },
+	raisedBy: "agents",
+	workerRaise: true,
+	notice: false,
+	title: messages.message("crossingTitle"),
+	describe: ({ export: exported, call }) =>
+		exported === ""
+			? `A crossing before an edit of ${call.file}`
+			: `${exported} changed before an edit of ${call.file}`,
+	waiting: "Waiting for a person: adopt the new contract, ask the owner, or proceed",
+});
+
+/** The question to the owner of the change, raised by the server in the owner's session. */
+export const AskInput = obj({
+	crossing: str(),
+	/** Who asks: the consumer session. */
+	consumer: obj({ letter: str(), name: str(), person: union([str(), nul()]) }),
+	file: str(),
+	export: str(),
+	before: union([str(), nul()]),
+	after: union([str(), nul()]),
+});
+export type AskInput = Static<typeof AskInput>;
+
+export const Reply = oneOf("adopt", "proceed");
+export type Reply = Static<typeof Reply>;
+
+export const AskRequest = commonsPlugin.request("ask", {
+	version: 1,
+	input: AskInput,
+	answer: obj({ reply: Reply }),
+	answeredBy: { atLeast: participant },
+	title: messages.message("askTitle"),
+	describe: ({ consumer, file }) => `Session ${consumer.letter} "${consumer.name}" is about to edit ${file}`,
+	waiting: "Waiting for the owner of the change",
+});
