@@ -56,6 +56,8 @@ export type SceneOptions = {
 	readonly privateSessions?: boolean;
 	/** Adds files to the repository before its first commit. */
 	readonly prepare?: (folder: string) => void;
+	/** False: a server without the plugin, and so a project without a Commons. */
+	readonly plugin?: boolean;
 };
 
 /** Who each step acts as, when it is not the owner. */
@@ -98,7 +100,10 @@ export class Scene {
 		if (fallow === "unsupported") process.env.FALLOW_STANDIN = "unsupported";
 		else delete process.env.FALLOW_STANDIN;
 		this.#plugin = pluginFolder();
-		this.t = await testServer({ plugins: [this.#plugin, TEST_MODEL_PROVIDER] }, context);
+		this.t = await testServer(
+			{ plugins: options.plugin === false ? [TEST_MODEL_PROVIDER] : [this.#plugin, TEST_MODEL_PROVIDER] },
+			context,
+		);
 		this.owner = await machineOwner(this.t, context);
 		const made = await this.asServer(async (ctx) => {
 			const things = await ctx.get(Things, {});
@@ -110,12 +115,14 @@ export class Scene {
 				{ workspace: pi, name: "Harbourline", input: { folder: this.folder }, by },
 				ctx,
 			);
+			if (options.plugin === false) return { workspace };
 			const board = (
 				await makeThing(things, BoardKind, { workspace, name: "Commons", input: { gate: options.gate }, by }, ctx)
 			).thing;
 			return { workspace, board };
 		});
 		this.home = made.workspace;
+		if (made.board === undefined) return;
 		this.board = made.board;
 		if (options.privateSessions === true)
 			await this.as(async (ctx) => (await this.configure(ctx)).setPrivateSessions({ on: true }, ctx));
@@ -127,6 +134,11 @@ export class Scene {
 		delete process.env.FALLOW_STANDIN;
 		await rm(this.#temp, { recursive: true, force: true });
 		if (this.#plugin !== undefined) await rm(dirname(this.#plugin), { recursive: true, force: true });
+	}
+
+	/** Stops the server and starts a new one on the same data. */
+	async restart(): Promise<void> {
+		this.t = await this.t.restart(context);
 	}
 
 	/** A session in the project whose agent follows `script`. */
@@ -287,13 +299,21 @@ export class Scene {
 
 /** The tool results of a conversation, as the agent got them. */
 export function toolResults(view: ConversationView): string[] {
+	return resultMessages(view).map((message) =>
+		message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+	);
+}
+
+/** When each tool call of a conversation ended, by the clock of its worker. */
+export function toolEnds(view: ConversationView): number[] {
+	return resultMessages(view).map((message) => message.timestamp);
+}
+
+function resultMessages(view: ConversationView) {
 	return view.entries
 		.filter((entry) => entry.kind === "pi.tool-result")
-		.map((entry) => {
-			const message = (entry as EntryRecord).model?.[0];
-			if (message?.role !== "toolResult") return "";
-			return message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-		});
+		.flatMap((entry) => (entry as EntryRecord).model ?? [])
+		.filter((message) => message.role === "toolResult");
 }
 
 function textOf(entry: EntryRecord): string | undefined {

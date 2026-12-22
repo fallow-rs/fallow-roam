@@ -25,6 +25,7 @@ export class RootQueue {
 	readonly #clock: Clock;
 	readonly #debounce: number;
 	#closed = false;
+	#idle: (() => void)[] = [];
 
 	constructor(job: (key: string) => Promise<void>, clock: Clock = REAL_CLOCK, debounce = DEBOUNCE_MS) {
 		this.#job = job;
@@ -51,11 +52,30 @@ export class RootQueue {
 		return lane !== undefined && (lane.running || lane.timer !== undefined);
 	}
 
+	/** Whether a run of any key waits or goes on. */
+	get waits(): boolean {
+		return this.#lanes.size > 0;
+	}
+
+	/** Settles once no run waits or goes on, or the queue closed. */
+	idle(): Promise<void> {
+		if (this.#lanes.size === 0) return Promise.resolve();
+		return new Promise((resolve) => this.#idle.push(resolve));
+	}
+
+	#settle(): void {
+		if (this.#lanes.size > 0) return;
+		const waiting = this.#idle;
+		this.#idle = [];
+		for (const resolve of waiting) resolve();
+	}
+
 	/** Stops every timer. A run that goes on ends by its own context. */
 	close(): void {
 		this.#closed = true;
 		for (const lane of this.#lanes.values()) if (lane.timer !== undefined) this.#clock.clear(lane.timer);
 		this.#lanes.clear();
+		this.#settle();
 	}
 
 	async #start(key: string, lane: Lane): Promise<void> {
@@ -70,6 +90,7 @@ export class RootQueue {
 				lane.again = false;
 				this.request(key);
 			} else if (!lane.again) this.#lanes.delete(key);
+			this.#settle();
 		}
 	}
 }

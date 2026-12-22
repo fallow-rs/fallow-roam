@@ -5,6 +5,7 @@
 
 import {
 	arr,
+	BACKGROUND_CONTEXT,
 	type Ctx,
 	defineFacet,
 	type FacetHost,
@@ -26,6 +27,7 @@ import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
 	RequestOutcomeOf,
 	raiseAsServer,
+	ServerRuntime,
 	serveRequestTypes,
 	Things,
 	thingServer,
@@ -251,11 +253,46 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		const sessions = new Map<string, () => void>();
 		let live: Ctx<PiRoamPrincipal> | undefined;
 		const queue = new RootQueue((key) => runRoot(key));
+		const runtime = own.registry(ServerRuntime);
+		let held = false;
+
+		/** Asks for a run of root `key`, and holds this engine until it ended. */
+		function askRun(key: string): void {
+			queue.request(key);
+			if (!held) hold();
+		}
+
+		/**
+		 * Holds this engine until no run waits or goes on. An engine lives only while someone holds it: without this, the
+		 * run would go when the session's worker stops and no board is open.
+		 */
+		function hold(): void {
+			held = true;
+			void runtime.value.host
+				.root(async (ctx) => {
+					await ctx.get(Engine, { thing });
+					await queue.idle();
+				}, BACKGROUND_CONTEXT)
+				.then(
+					() => {
+						held = false;
+						// Asked for right after the last run ended.
+						if (queue.waits) hold();
+					},
+					// The server ends: the root stays marked, and the next engine asks for its run.
+					() => {
+						held = false;
+					},
+				);
+		}
 
 		own.onLive(async (ctx) => {
 			live = ctx;
 			followAsks(store.value.value);
 			followSessions(store.value.value);
+			// A run that an engine before this one did not finish.
+			for (const [key, root] of Object.entries(store.value.value.roots))
+				if (root.dirtySince !== null || root.runningSince !== null) askRun(key);
 			try {
 				await untilAborted(ctx);
 			} catch {
@@ -632,7 +669,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 						}),
 					ctx,
 				);
-				queue.request(key);
+				askRun(key);
 				return null;
 			},
 			cross: async ({ session, cross }, ctx) => {
@@ -691,7 +728,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				return state === undefined ? null : { id: crossing, state };
 			},
 			refresh: async () => {
-				for (const key of Object.keys(store.value.value.roots)) queue.request(key);
+				for (const key of Object.keys(store.value.value.roots)) askRun(key);
 				return null;
 			},
 			forgetPrivate: async (_args, ctx) => {
@@ -754,7 +791,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					const done = new Promise<void>((resolve) => {
 						waiters.set(key, [...(waiters.get(key) ?? []), resolve]);
 					});
-					queue.request(key);
+					askRun(key);
 					await Promise.race([done, new Promise<void>((resolve) => setTimeout(resolve, BRIEF_WAIT_MS).unref?.())]);
 				}
 				return briefOf(store.value.value.roots[key], briefs.get(key));

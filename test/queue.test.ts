@@ -93,4 +93,34 @@ describe("RootQueue", () => {
 		queue.request("a");
 		assert.equal(time.pending(), 0, "no request after close");
 	});
+
+	it("is idle after the last run, a run asked for during it included", async () => {
+		const time = manual();
+		let queue: RootQueue;
+		let runs = 0;
+		queue = new RootQueue(async (key) => {
+			if (++runs === 1) queue.request(key);
+		}, time.clock);
+		await queue.idle();
+		queue.request("a");
+		let idle = false;
+		void queue.idle().then(() => {
+			idle = true;
+		});
+		time.advance(DEBOUNCE_MS);
+		await tick();
+		assert.equal(idle, false, "one more run waits");
+		time.advance(DEBOUNCE_MS);
+		await tick();
+		assert.equal(idle, true);
+	});
+
+	it("is idle after close", async () => {
+		const queue = new RootQueue(async () => {}, manual().clock);
+		queue.request("a");
+		const idle = queue.idle();
+		queue.close();
+		await idle;
+		assert.equal(queue.waits, false);
+	});
 });
