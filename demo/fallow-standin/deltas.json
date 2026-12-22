@@ -1,0 +1,20 @@
+{
+	"note": "The contract changes that the stand-in reports for the harbourline demo. An entry applies when its file differs from the base and holds `match`. A scripted test double: it does no analysis.",
+	"exports": [
+		{
+			"file": "packages/payments/src/refund.ts",
+			"export": "quoteRefund",
+			"match": "legs: readonly LegId[]",
+			"status": "changed",
+			"before": "quoteRefund(booking: Booking): Quote",
+			"after": "quoteRefund(booking: Booking, legs: readonly LegId[]): Quote",
+			"line": 7,
+			"consumers": [
+				{ "file": "apps/api/src/jobs/refund-batch.ts", "line": 4 },
+				{ "file": "apps/api/src/routes/refunds.ts", "line": 4 },
+				{ "file": "apps/web/src/account/refund-dialog.tsx", "line": 6 },
+				{ "file": "packages/payments/src/index.ts", "line": 1 }
+			]
+		}
+	]
+}
