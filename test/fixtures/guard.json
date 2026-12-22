@@ -13,9 +13,21 @@
 				"coverage_required": false
 			},
 			"policy_rules": [],
-			"severities": { "boundary_violation": "error", "policy_violation": "warn" },
+			"severities": {
+				"boundary_violation": "warn",
+				"boundary_coverage": "warn",
+				"boundary_call_violation": "warn",
+				"policy_violation": "warn"
+			},
 			"notes": ["No boundary zones, rule packs, or bannedDependencies are configured."]
 		}
 	],
-	"kind": "guard"
+	"protocol_version": 1,
+	"schema_version": 1,
+	"kind": "guard",
+	"exit_code": 0,
+	"type_aware": {
+		"enabled": false,
+		"version": null
+	}
 }

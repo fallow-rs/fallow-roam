@@ -3,9 +3,10 @@
 // `ContractChange`.
 //
 // The source of a contract change is the review brief (`fallow audit --base <ref> --brief --format json`), in
-// `deltas.contract_deltas`: four arrays, `changed`, `added`, `removed` and `incomplete` (fallow-rs/fallow#7200). A Fallow
-// without that field can't tell a body edit from a signature change (docs/spikes.md, (d)): `readBrief` then answers
-// `unsupported`, and the plugin raises no crossing. The field decides, never the version number.
+// `deltas.contract_deltas`: four arrays, `changed`, `added`, `removed` and `incomplete` (fallow-rs/fallow#7200). The field
+// is always there when the brief has a base. A Fallow without it can't tell a body edit from a signature change
+// (docs/spikes.md, (d)): `readBrief` then answers `unsupported`, and the plugin raises no crossing. The field decides,
+// never the version number.
 
 /** How an export changed. `incomplete`: Fallow cannot tell whether the contract changed; it never holds an edit. */
 export type ContractStatus = "changed" | "added" | "removed" | "incomplete";
@@ -17,6 +18,7 @@ export type ContractChange = {
 	readonly before: string | null;
 	readonly after: string | null;
 	readonly line: number | null;
+	/** All of them: Fallow gives those that the diff holds too in a list of their own. */
 	readonly consumers: readonly string[];
 	readonly status: ContractStatus;
 	/** Why Fallow cannot tell (`incomplete`), as Fallow names it; else `null`. */
@@ -51,47 +53,10 @@ export function readBrief(json: unknown): ContractReport {
 		return { kind: "invalid", reason: `the output is ${describe(json.kind)}, not a brief` };
 	const version = typeof json.version === "string" ? json.version : "unknown";
 	const deltas = isRecord(json.deltas) ? json.deltas.contract_deltas : undefined;
-	if (deltas === undefined || deltas === null) {
-		// Fallow leaves the field out when no file changed: then no contract changed, whatever the version can do.
-		if (json.changed_files_count === 0) return { kind: "delta", version, changes: [], complete: true };
-		return { kind: "unsupported", version };
-	}
+	if (deltas === undefined || deltas === null) return { kind: "unsupported", version };
 	const read = readDeltas(deltas);
 	if (read === undefined) return { kind: "invalid", reason: "the contract deltas have an unknown shape" };
 	return { kind: "delta", version, ...read };
-}
-
-/**
- * The files whose consumer lists miss files, of those in `wanted`. Fallow leaves a consumer out of the list when the
- * diff holds that consumer too, and a session that edits a consumer puts it in the diff: the crossing would go at the
- * edit it is about. A brief for the changed file alone gives the full list.
- */
-export function filesToScope(summary: BriefSummary, wanted: ReadonlySet<string>): readonly string[] {
-	const { report } = summary;
-	// One changed file: no consumer can be in the diff.
-	if (report.kind !== "delta" || summary.changedFiles === 1) return [];
-	const files = report.changes
-		.filter((change) => (change.status === "changed" || change.status === "removed") && wanted.has(change.file))
-		.map((change) => change.file);
-	return [...new Set(files)];
-}
-
-/** `report` with the consumers of `file`'s changes completed from `scoped`, the report of the brief for `file` alone. */
-export function withScoped(report: ContractReport, file: string, scoped: ContractReport): ContractReport {
-	if (report.kind !== "delta") return report;
-	if (scoped.kind !== "delta") return { ...report, complete: false };
-	let complete = report.complete && scoped.complete;
-	const changes = report.changes.map((change) => {
-		if (change.file !== file) return change;
-		const full = scoped.changes.find(
-			(one) => one.file === file && one.export === change.export && one.status === change.status,
-		);
-		if (full === undefined) return change;
-		const consumers = [...new Set([...change.consumers, ...full.consumers])].sort();
-		if (consumers.length > CONSUMERS_MAX) complete = false;
-		return { ...change, consumers: consumers.slice(0, CONSUMERS_MAX) };
-	});
-	return { ...report, changes, complete };
 }
 
 /** The arrays of the contract deltas, those that can hold an edit first: a cut never drops them for the others. */
@@ -118,12 +83,15 @@ function readDeltas(value: unknown): { changes: ContractChange[]; complete: bool
 function readChange(row: unknown, status: ContractStatus): { change: ContractChange; cut: boolean } | undefined {
 	if (!isRecord(row) || typeof row.file !== "string" || typeof row.export_name !== "string") return undefined;
 	if (!Array.isArray(row.consumers)) return undefined;
+	// Fallow leaves `consumers_in_diff` out when it is empty.
+	const inDiff = row.consumers_in_diff ?? [];
+	if (!Array.isArray(inDiff)) return undefined;
 	const before = signature(row.old_signature);
 	const after = signature(status === "changed" ? row.new_signature : row.signature);
 	// A change that must show a side and has none is no shape this adapter knows.
 	if ((status === "changed" || status === "removed") && before === null) return undefined;
 	if ((status === "changed" || status === "added") && after === null) return undefined;
-	const consumers = [...new Set(strings(row.consumers).map(normal))].sort();
+	const consumers = [...new Set([...strings(row.consumers), ...strings(inDiff)].map(normal))].sort();
 	return {
 		change: {
 			file: normal(row.file),
@@ -144,7 +112,7 @@ function signature(value: unknown): string | null {
 	return value.length <= SIGNATURE_MAX ? value : `${value.slice(0, SIGNATURE_MAX - 1)}…`;
 }
 
-/** The workspaces of a project (`fallow workspaces --format json`): each path relative to the root. */
+/** The workspaces of a project (`fallow project workspaces --format json`): each path relative to the root. */
 export function readWorkspaces(json: unknown): readonly string[] {
 	if (!isRecord(json) || !Array.isArray(json.workspaces)) return [];
 	const paths = json.workspaces.flatMap((row) =>
@@ -225,4 +193,14 @@ function describe(value: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The reason of a failed command: the message of Fallow's JSON error, or `output` as it is. */
+export function readFailure(output: string): string {
+	try {
+		const json: unknown = JSON.parse(output);
+		return isRecord(json) && json.error === true && typeof json.message === "string" ? json.message : output;
+	} catch {
+		return output;
+	}
 }

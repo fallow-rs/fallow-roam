@@ -7,15 +7,14 @@ import { describe, it } from "node:test";
 import {
 	CHANGES_MAX,
 	CONSUMERS_MAX,
-	filesToScope,
 	readBrief,
 	readBriefSummary,
+	readFailure,
 	readGuard,
 	readVersion,
 	readWorkspaces,
-	withScoped,
 } from "../fallow/contract-source.ts";
-import { COMMANDS, scopeDiff } from "../fallow/runner.ts";
+import { COMMANDS } from "../fallow/runner.ts";
 
 const fixture = (name: string): unknown =>
 	JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
@@ -71,13 +70,18 @@ describe("readBrief", () => {
 		assert.deepEqual(report.kind === "delta" ? report.changes : undefined, []);
 	});
 
-	it("gives no change when no file changed: Fallow then leaves the contract deltas out", () => {
+	it("gives no change when no file changed", () => {
 		assert.deepEqual(readBrief(fixture("brief-contract-deltas-no-change.json")), {
 			kind: "delta",
 			version: "3.59.1",
 			changes: [],
 			complete: true,
 		});
+	});
+
+	it("says unsupported without the contract deltas, also when no file changed", () => {
+		const brief = { kind: "audit-brief", version: "3.59.1", changed_files_count: 0, deltas: {} };
+		assert.deepEqual(readBrief(brief), { kind: "unsupported", version: "3.59.1" });
 	});
 
 	it("keeps an export that Fallow cannot tell, with its reason", () => {
@@ -120,57 +124,38 @@ describe("readBrief", () => {
 });
 
 describe("consumers that are in the diff too", () => {
-	const row = (file: string, consumers: string[]) => ({
-		file,
-		export_name: "quoteRefund",
-		line: 3,
-		old_signature: "function quoteRefund(a: A): Q",
-		new_signature: "function quoteRefund(a: A, b: B): Q",
-		consumer_count: consumers.length,
-		consumers,
-	});
-	const brief = (count: number, ...changed: unknown[]) => ({
-		kind: "audit-brief",
-		version: "3.60.0",
-		changed_files_count: count,
-		deltas: { contract_deltas: { changed, added: [], removed: [], incomplete: [] } },
+	it("counts them, on real output: the change, one consumer and the file that exports it again", () => {
+		const report = readBrief(fixture("brief-contract-deltas-in-diff.json"));
+		assert.equal(report.kind, "delta");
+		if (report.kind !== "delta") return;
+		assert.deepEqual(report.changes[0]?.consumers, [
+			"apps/api/src/jobs/refund-batch.ts",
+			"apps/api/src/routes/refunds.ts",
+			"apps/web/src/account/refund-dialog.tsx",
+			"packages/payments/src/refund.test.ts",
+		]);
 	});
 
-	it("asks for a brief of one file only when another file is in the diff and a session claims the file", () => {
-		const two = readBriefSummary(brief(2, row("refund.ts", ["api.ts"])));
-		assert.deepEqual(filesToScope(two, new Set(["refund.ts"])), ["refund.ts"]);
-		assert.deepEqual(filesToScope(two, new Set(["dialog.tsx"])), []);
-		const one = readBriefSummary(brief(1, row("refund.ts", ["api.ts"])));
-		assert.deepEqual(filesToScope(one, new Set(["refund.ts"])), []);
+	it("counts those of a deleted file", () => {
+		const report = readBrief(fixture("brief-contract-deltas-deleted.json"));
+		assert.equal(report.kind, "delta");
+		if (report.kind !== "delta") return;
+		const [removed] = report.changes;
+		assert.equal(removed?.status, "removed");
+		assert.ok(removed.consumers.includes("apps/api/src/routes/refunds.ts"));
+		assert.ok(removed.consumers.includes("packages/payments/src/index.ts"));
 	});
 
-	it("completes the list from the brief of the file alone, and keeps the other changes", () => {
-		const full = readBrief(brief(2, row("refund.ts", ["api.ts"]), row("other.ts", ["x.ts"])));
-		const merged = withScoped(full, "refund.ts", readBrief(brief(1, row("refund.ts", ["api.ts", "dialog.tsx"]))));
-		assert.equal(merged.kind, "delta");
-		if (merged.kind !== "delta") return;
-		assert.deepEqual(
-			merged.changes.map((change) => change.consumers),
-			[["api.ts", "dialog.tsx"], ["x.ts"]],
-		);
-		assert.equal(merged.complete, true);
-	});
-
-	it("keeps the first list and says that it is not complete when the second brief fails", () => {
-		const full = readBrief(brief(2, row("refund.ts", ["api.ts"])));
-		const merged = withScoped(full, "refund.ts", { kind: "invalid", reason: "failed" });
-		assert.equal(merged.kind === "delta" && merged.complete, false);
-		assert.deepEqual(merged.kind === "delta" && merged.changes[0]?.consumers, ["api.ts"]);
-	});
-
-	it("names one file in the smallest diff", () => {
-		assert.equal(scopeDiff("a b/c.ts"), "--- a/a b/c.ts\n+++ b/a b/c.ts\n@@ -1 +1 @@\n-\n+\n");
+	it("refuses a list of an unknown shape", () => {
+		const row = { file: "a.ts", export_name: "f", old_signature: "f()", consumers: [], consumers_in_diff: "b.ts" };
+		const contract_deltas = { changed: [], added: [], removed: [row], incomplete: [] };
+		assert.equal(readBrief({ kind: "audit-brief", deltas: { contract_deltas } }).kind, "invalid");
 	});
 });
 
 describe("the other readers", () => {
 	it("reads the workspaces as sorted paths", () => {
-		assert.deepEqual(readWorkspaces(fixture("workspaces-3.59.1.json")), [
+		assert.deepEqual(readWorkspaces(fixture("workspaces.json")), [
 			"apps/api",
 			"apps/web",
 			"packages/fares",
@@ -182,7 +167,7 @@ describe("the other readers", () => {
 	});
 
 	it("reads guard output", () => {
-		assert.deepEqual(readGuard(fixture("guard-3.59.1.json")), [
+		assert.deepEqual(readGuard(fixture("guard.json")), [
 			{
 				path: "apps/web/src/account/refund-dialog.tsx",
 				zone: null,
@@ -201,6 +186,13 @@ describe("the other readers", () => {
 		assert.equal(summary.changedFiles, 1);
 		assert.equal(summary.decisions.length, 1);
 		assert.equal(summary.report.kind, "unsupported");
+	});
+
+	it("reads the message of a JSON error, and keeps other output as it is", () => {
+		const error = { error: true, message: "could not determine changed files", exit_code: 2 };
+		assert.equal(readFailure(JSON.stringify(error)), "could not determine changed files");
+		assert.equal(readFailure("panic: boom"), "panic: boom");
+		assert.equal(readFailure('{"kind":"guard"}'), '{"kind":"guard"}');
 	});
 
 	it("reads the version line", () => {

@@ -7,8 +7,8 @@
 	"verdict": "pass",
 	"changed_files_count": 0,
 	"base_ref": "main",
-	"head_sha": "1dbc3c3",
-	"elapsed_ms": 45,
+	"head_sha": "0000000",
+	"elapsed_ms": 300,
 	"summary": {
 		"dead_code_findings": 0,
 		"dead_code_has_errors": false,
@@ -73,7 +73,13 @@
 		"cycle_introduced": [],
 		"public_api_added": [],
 		"dependency_added": [],
-		"dependency_major_bumped": []
+		"dependency_major_bumped": [],
+		"contract_deltas": {
+			"changed": [],
+			"added": [],
+			"removed": [],
+			"incomplete": []
+		}
 	},
 	"weakening": [],
 	"routing": {
@@ -85,7 +91,7 @@
 	},
 	"_meta": {
 		"telemetry": {
-			"analysis_run_id": "run_726f9d4f44fe43f7"
+			"analysis_run_id": "run_ef981dfeed3d24d8"
 		}
 	},
 	"exit_code": 0

@@ -1,15 +1,17 @@
 // Fallow and git on the machine of a session: each command is an argument array (no shell), with a timeout and a bound
 // on its output. Past the bound the command is stopped and the run counts as failed: a cut JSON is no JSON.
 
-import { BACKGROUND_CONTEXT, type Context, withCancel } from "@earendil-works/pi-roam/v1";
+import { type Context, withCancel } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 
 /** How a command ended. */
 export type RunResult =
 	| { readonly kind: "ok"; readonly stdout: string; readonly ms: number }
 	| { readonly kind: "not-installed"; readonly program: string }
-	| { readonly kind: "failed"; readonly exitCode: number; readonly stderr: string; readonly ms: number }
-	| { readonly kind: "timeout"; readonly ms: number }
+	/** `output`: the last lines of stderr, or of stdout when the command wrote nothing there. */
+	| { readonly kind: "failed"; readonly exitCode: number; readonly output: string; readonly ms: number }
+	/** `timeout`: the bound that passed, in ms. */
+	| { readonly kind: "timeout"; readonly timeout: number }
 	| { readonly kind: "too-large"; readonly limit: number }
 	| { readonly kind: "error"; readonly message: string };
 
@@ -19,13 +21,13 @@ export const BRIEF_LIMIT = 16 * 1024 * 1024;
 /** The most stdout of a small command (version, guard, workspaces, git). */
 export const SMALL_LIMIT = 1024 * 1024;
 
-/** The lines of stderr a failure keeps for "Show output". */
-export const STDERR_LINES = 20;
+/** The lines of output a failure keeps for "Show output". */
+export const OUTPUT_LINES = 20;
 
-/** How long one Fallow run may take. A cold run of a large repository takes some seconds. */
+/** How long one Fallow run may take, in ms. A cold run of a large repository takes some seconds. */
 export const RUN_TIMEOUT_MS = 120_000;
 
-/** How long a small command may take. */
+/** How long a small command may take, in ms. */
 export const SMALL_TIMEOUT_MS = 15_000;
 
 /** The environment of each command: no colour, no pager, no prompt, no telemetry. */
@@ -40,7 +42,6 @@ const ENV: Record<string, string> = {
 type Commands = {
 	readonly version: () => readonly string[];
 	readonly brief: (base: string) => readonly string[];
-	readonly scopedBrief: (base: string, diff: string) => readonly string[];
 	readonly workspaces: () => readonly string[];
 	readonly guard: (files: readonly string[]) => readonly string[];
 	readonly gitRoot: () => readonly string[];
@@ -59,15 +60,13 @@ export const isBase = (base: string): boolean => /^[^\s\-\p{Cc}][^\p{Cc}]*$/u.te
 export const COMMANDS: Commands = {
 	version: () => ["fallow", "--version"],
 	brief: (base: string) => ["fallow", "audit", "--base", base, "--brief", "--format", "json", "--quiet"],
-	/** The brief for the files that the diff file `diff` names, and no other file. */
-	scopedBrief: (base: string, diff: string) => [...COMMANDS.brief(base), "--diff-file", diff],
-	workspaces: () => ["fallow", "workspaces", "--format", "json", "--quiet"],
+	workspaces: () => ["fallow", "project", "workspaces", "--format", "json", "--quiet"],
 	guard: (files: readonly string[]) => ["fallow", "guard", ...files.map(fileArgument), "--format", "json", "--quiet"],
 	/** Two lines: the root of the work tree, and the git folder that all work trees of the repository share. */
 	gitRoot: () => ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
 };
 
-/** Runs `argv` in `cwd` on `env`, its stdout kept to `limit` characters. */
+/** Runs `argv` in `cwd` on `env`, for at most `timeout` ms, its stdout kept to `limit` characters. */
 export async function run(
 	env: ExecutionEnv,
 	argv: readonly string[],
@@ -85,7 +84,8 @@ export async function run(
 			argv,
 			{
 				cwd: options.cwd,
-				timeout: options.timeout,
+				// The environment counts in seconds.
+				timeout: options.timeout / 1000,
 				env: ENV,
 				onOutput: (text, _context, info) => {
 					if (info.stream === "stderr") {
@@ -113,42 +113,17 @@ export async function run(
 	if (!result.ok) {
 		context.abortSignal?.throwIfAborted();
 		if (result.error.code === "spawn_error") return { kind: "not-installed", program: argv[0] ?? "" };
-		if (result.error.code === "timeout") return { kind: "timeout", ms };
+		if (result.error.code === "timeout") return { kind: "timeout", timeout: options.timeout };
 		return { kind: "error", message: result.error.message };
 	}
-	if (result.value.exitCode !== 0)
-		return { kind: "failed", exitCode: result.value.exitCode, stderr: tail(stderr), ms };
+	if (result.value.exitCode !== 0) {
+		const output = tail(stderr.trim() === "" ? stdout : stderr);
+		return { kind: "failed", exitCode: result.value.exitCode, output, ms };
+	}
 	return { kind: "ok", stdout, ms };
 }
 
-/** Runs the brief for `file` only. The diff file it needs is in a temporary folder, never in the repository. */
-export async function runScoped(
-	env: ExecutionEnv,
-	base: string,
-	file: string,
-	options: { readonly cwd: string; readonly limit: number; readonly timeout: number },
-	context: Context,
-): Promise<RunResult> {
-	const folder = await env.createTempDir("fallow-commons-", context);
-	if (!folder.ok) return { kind: "error", message: folder.error.message };
-	try {
-		const path = await env.joinPath([folder.value, "scope.diff"], context);
-		if (!path.ok) return { kind: "error", message: path.error.message };
-		const written = await env.writeFile(path.value, scopeDiff(file), context);
-		if (!written.ok) return { kind: "error", message: written.error.message };
-		return await run(env, COMMANDS.scopedBrief(base, path.value), options, context);
-	} finally {
-		// Removed after a stop too, so not on the context of the run.
-		await env.remove(folder.value, { recursive: true, force: true }, BACKGROUND_CONTEXT);
-	}
-}
-
-/** The smallest unified diff that names `file`. Fallow takes the file from it and reads both sides itself. */
-export function scopeDiff(file: string): string {
-	return `--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-\n+\n`;
-}
-
-/** The last `STDERR_LINES` lines of `text`. */
+/** The last `OUTPUT_LINES` lines of `text`. */
 export function tail(text: string): string {
-	return text.trimEnd().split("\n").slice(-STDERR_LINES).join("\n");
+	return text.trimEnd().split("\n").slice(-OUTPUT_LINES).join("\n");
 }
