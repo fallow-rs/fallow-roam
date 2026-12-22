@@ -1,7 +1,8 @@
 // The server: the Commons' store (a value per thing), the board and the index made from it, and one engine per thing
 // that runs Fallow on the sessions' machine. The engine has one queue per repository root (1.5 s debounce, one run at
 // a time), runs each command as an argument array with a bound on its output, and follows the questions it asks the
-// owners of changes. Nothing outlives the engine: its timers and follows end with it.
+// owners of changes. Nothing outlives the engine: its end stops the timers, the follows and the commands, and waits for
+// the work that goes on. After the end nothing writes the store.
 
 import { randomUUID } from "node:crypto";
 import {
@@ -36,6 +37,7 @@ import {
 import { MachineConnections, type MachineHost, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import { placeReachNow } from "@earendil-works/pi-roam/v1/server/files";
 import {
+	ASK_WAIT_MS,
 	AskRequest,
 	BoardKind,
 	type Brief,
@@ -51,14 +53,11 @@ import {
 } from "./contract.ts";
 import {
 	type BriefSummary,
-	type ContractReport,
-	filesToScope,
-	readBrief,
 	readBriefSummary,
+	readFailure,
 	readGuard,
 	readVersion,
 	readWorkspaces,
-	withScoped,
 } from "./fallow/contract-source.ts";
 import { RootQueue } from "./fallow/queue.ts";
 import {
@@ -68,15 +67,15 @@ import {
 	RUN_TIMEOUT_MS,
 	type RunResult,
 	run,
-	runScoped,
 	SMALL_LIMIT,
 	SMALL_TIMEOUT_MS,
 } from "./fallow/runner.ts";
+import { Work } from "./fallow/work.ts";
 import { messages } from "./messages.ts";
 import { boardOf, indexOf } from "./model/board.ts";
 import { repositoryId } from "./model/keys.ts";
 import { repoPath, rootKey } from "./model/paths.ts";
-import { DEFAULT_SETTINGS, EMPTY_STORE, type Root, Settings, Store } from "./model/schemas.ts";
+import { type CrossingRow, DEFAULT_SETTINGS, EMPTY_STORE, type Root, Settings, Store } from "./model/schemas.ts";
 import {
 	claim,
 	crossingEvent,
@@ -91,6 +90,7 @@ import {
 	type SessionInfo,
 	salted,
 	started,
+	untold,
 } from "./model/store.ts";
 import { commonsPlugin } from "./plugin.ts";
 
@@ -242,9 +242,6 @@ function refuseFlag(base: string): void {
 		});
 }
 
-/** The most changed files whose consumers one run completes with a brief of their own. */
-const SCOPED_MAX = 8;
-
 const NO_REPOSITORY = "This folder is not in a git repository.";
 const UNREACHABLE = "The machine of this session can't be reached.";
 const UNREACHABLE_RULES: Rules = { run: "unreachable", message: UNREACHABLE, files: [] };
@@ -271,7 +268,10 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		/** The sessions followed (name, Private, archived), by session: how to stop following. */
 		const sessions = new Map<string, () => void>();
 		let live: Ctx<PiRoamPrincipal> | undefined;
-		const queue = new RootQueue((key) => runRoot(key));
+		/** Whether this engine ended (or did not start): the store then takes no write. */
+		const ended = () => live === undefined || live.abortSignal?.aborted === true;
+		const work = new Work(ended, (error) => console.error("fallow.commons: work of the engine failed", error));
+		const queue = new RootQueue((key) => work.run(() => runRoot(key)));
 		const runtime = own.registry(ServerRuntime);
 		let held = false;
 
@@ -317,18 +317,24 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			} catch {
 				// The engine ends.
 			} finally {
-				live = undefined;
 				queue.close();
 				for (const stop of [...following.values(), ...sessions.values()]) stop();
 				following.clear();
 				sessions.clear();
 				for (const key of [...waiters.keys()]) wake(key);
+				await work.drained();
+				live = undefined;
 			}
 		});
 		own.on(store.value, ({ value }) => {
 			followAsks(value);
 			followSessions(value);
 		});
+
+		/** Writes the store for the engine's own work, unless the engine ended. */
+		async function save(fn: (current: Store) => Store): Promise<void> {
+			if (live !== undefined && !ended()) await store.update(fn, live);
+		}
 
 		const machineOf = (session: string, machine: string, ctx: Ctx<PiRoamPrincipal>) =>
 			reachMachine(things, keep.value, session as WorkspaceId, machine as ThingId, ctx);
@@ -416,15 +422,16 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					const via = viaOf(key);
 					if (root === undefined || via === undefined) return;
 					const startedAt = Date.now();
-					await store.update((current) => started(current, key, startedAt), ctx);
+					await save((current) => started(current, key, startedAt));
 					let outcome: RunOutcome;
 					try {
-						outcome = await analyse(via, root, settings.value.value.base, key, ctx);
+						const { base } = settings.value.value;
+						outcome = await analyse(via, root, base, ctx, (summary) => briefs.set(key, summary));
 					} catch (error) {
-						if (ctx.abortSignal?.aborted === true) return;
 						outcome = failed(error instanceof Error ? error.message : String(error), "");
 					}
-					await store.update((current) => ran(current, key, outcome, startedAt, Date.now()), ctx);
+					// After the end this writes nothing: the root stays marked, and the next engine runs it.
+					await save((current) => ran(current, key, outcome, startedAt, Date.now()));
 				});
 			} finally {
 				wake(key);
@@ -436,8 +443,8 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			via: string,
 			root: Root,
 			base: string,
-			key: string,
 			ctx: Ctx<PiRoamPrincipal>,
+			keep: (summary: BriefSummary) => void,
 		): Promise<RunOutcome> {
 			const at = await machineOf(via, root.machine, ctx);
 			if (at === undefined) return failed(UNREACHABLE, "");
@@ -456,9 +463,9 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			if (brief.kind !== "ok") return { ...failureOf(brief), packages };
 			const json = parsed(brief.stdout);
 			if (json === undefined) return { ...failed("Fallow gave output that is not JSON.", ""), packages };
-			const first = readBriefSummary(json);
-			const report = await completed(first, at, root.root, base, key, ctx);
-			briefs.set(key, { ...first, report });
+			const summary = readBriefSummary(json);
+			const { report } = summary;
+			keep(summary);
 			if (report.kind === "unsupported")
 				return {
 					kind: "status",
@@ -475,40 +482,6 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			};
 		}
 
-		/** The report of `summary` with its consumer lists complete: one brief more for each changed file that needs it. */
-		async function completed(
-			summary: BriefSummary,
-			at: MachineHost,
-			root: string,
-			base: string,
-			key: string,
-			ctx: Ctx<PiRoamPrincipal>,
-		): Promise<ContractReport> {
-			// Only a change in a file that a session claims has a maker, so only that one can cross.
-			const claimed = new Set(
-				Object.values(store.value.value.sessions).flatMap((row) =>
-					row.root === key ? Object.keys(row.files) : [],
-				),
-			);
-			const files = filesToScope(summary, claimed);
-			let report = summary.report;
-			for (const file of files.slice(0, SCOPED_MAX)) {
-				const result = await runScoped(
-					at.env,
-					base,
-					file,
-					{ cwd: root, limit: BRIEF_LIMIT, timeout: RUN_TIMEOUT_MS },
-					ctx,
-				);
-				const scoped: ContractReport =
-					result.kind === "ok"
-						? readBrief(parsed(result.stdout))
-						: { kind: "invalid", reason: "the brief for one file failed" };
-				report = withScoped(report, file, scoped);
-			}
-			return files.length > SCOPED_MAX && report.kind === "delta" ? { ...report, complete: false } : report;
-		}
-
 		/** Follows each session of the store: one made Private hides or goes at once, an archived or removed one goes. */
 		function followSessions(value: Store): void {
 			for (const [session, stop] of sessions)
@@ -522,21 +495,21 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		function followSession(session: string): void {
 			const ctx = live;
 			if (ctx === undefined) return;
-			const ended = new AbortController();
-			const watching = withAbortSignal(ended.signal, ctx);
+			const stopped = new AbortController();
+			const watching = withAbortSignal(stopped.signal, ctx);
 			let release = () => {};
 			sessions.set(session, () => {
-				ended.abort();
+				stopped.abort();
 				release();
 			});
 			const workspace = session as WorkspaceId;
 			const gone = async () => {
 				const [row] = await things.archivedOf({ workspaces: [workspace] }, ctx);
-				if (row === undefined || row.archived) await store.update((current) => forget(current, session), ctx);
+				if (row === undefined || row.archived) await save((current) => forget(current, session));
 			};
 			const read = async (info: { name: string; present: boolean; private?: boolean }) => {
 				const hidden = info.present ? info.private === true : true;
-				await store.update((current) => {
+				await save((current) => {
 					const row = current.sessions[session];
 					if (row === undefined || (row.name === info.name && row.private === hidden)) return current;
 					if (hidden && !settings.value.value.privateSessions) return forget(current, session);
@@ -544,26 +517,32 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 						...current,
 						sessions: { ...current.sessions, [session]: { ...row, name: info.name, private: hidden } },
 					};
-				}, ctx);
+				});
 			};
-			void (async () => {
+			const start = async () => {
 				const ref = await ctx.get(Workspace, { workspace });
 				release = () => ref.release();
-				if (ended.signal.aborted) return release();
+				if (stopped.signal.aborted) return release();
 				const state = await ref.state.watch(watching);
 				state.start(async (call) => {
-					if (call.kind === "value" && call.value.kind !== "live" && call.value.kind !== "loading") await gone();
+					if (call.kind === "value" && call.value.kind !== "live" && call.value.kind !== "loading")
+						await work.run(gone);
 				});
 				const info = await ref.info.watch(watching);
 				info.start(async (call) => {
-					if (call.kind === "value") await read(call.value);
+					if (call.kind === "value") await work.run(() => read(call.value));
 				});
 				await read(info.value);
-			})().catch(async () => {
-				if (ended.signal.aborted || ctx.abortSignal?.aborted === true) return;
-				// Not there to follow: gone, or followed again at the next change of the store.
-				sessions.delete(session);
-				await gone().catch(() => {});
+			};
+			void work.run(async () => {
+				try {
+					await start();
+				} catch {
+					if (stopped.signal.aborted || ended()) return;
+					// Not there to follow: gone, or followed again at the next change of the store.
+					sessions.delete(session);
+					await gone();
+				}
 			});
 		}
 
@@ -593,18 +572,19 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				if (outcome.kind === "open") return;
 				const at = Date.now();
 				const reply = replyOf(outcome.kind === "resolved" ? outcome.result : undefined);
-				const by = outcome.answers?.[0]?.name ?? "the owner";
-				await store.update(
-					(current) =>
-						crossingEvent(
-							current,
-							crossing,
-							reply === undefined ? { kind: "released" } : { kind: "reply", reply, by, at },
-						),
-					ctx,
-				);
+				await save((current) => {
+					const row = current.crossings[crossing];
+					const hidden = row === undefined || current.sessions[row.changer]?.private !== false;
+					// The store has no name of the owner of a Private session.
+					const by = (hidden ? undefined : outcome.answers?.[0]?.name) ?? "the owner";
+					return crossingEvent(
+						current,
+						crossing,
+						reply === undefined ? { kind: "released", request } : { kind: "reply", request, reply, by, at },
+					);
+				});
 			};
-			void (async () => {
+			const start = async () => {
 				const ref = await ctx.get(RequestOutcomeOf, { request: request as RequestId });
 				const watch = await ref.outcome.watch(ctx);
 				stop = () => {
@@ -616,11 +596,18 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					return;
 				}
 				watch.start(async (call) => {
-					if (call.kind === "value") await settle(call.value);
+					if (call.kind === "value") await work.run(() => settle(call.value));
 				});
 				await settle(watch.value);
-			})().catch(() => {
-				following.delete(request);
+			};
+			void work.run(async () => {
+				try {
+					await start();
+				} catch (error) {
+					// Followed again at the next change of the store.
+					following.delete(request);
+					throw error;
+				}
 			});
 		}
 
@@ -687,6 +674,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 							root,
 							repository,
 							file,
+							call: report.call,
 							at: Date.now(),
 						}),
 					ctx,
@@ -706,48 +694,24 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					root: cross.root,
 				};
 				const at = Date.now();
-				let found: string | undefined;
+				let row: CrossingRow | undefined;
+				let asks = false;
 				await store.update((current) => {
-					const made = ensureCrossing(
-						current,
-						{ changer: cross.changer, consumer: info, file: cross.file, change: cross.change },
-						at,
-					);
-					found = made.row?.id;
-					return made.store;
+					row = undefined;
+					asks = false;
+					// Too late: the gate let the call go, so the agent was told nothing.
+					if (cross.until !== null && Date.now() > cross.until) return current;
+					const { changer, file, change, contract } = cross;
+					const found = ensureCrossing(current, { changer, consumer: info, file, change, contract }, at);
+					if (found.row === undefined) return current;
+					const next = gateEvent(found.store, found.row, cross, at);
+					row = next.crossings[found.row.id];
+					asks = row?.state.kind === "asked" && found.row.state.kind !== "asked";
+					return next;
 				}, ctx);
-				const crossing = found;
-				if (crossing === undefined) return null;
-				const event = cross.event;
-				const conversation = cross.conversation;
-				if (event.kind === "hold")
-					await store.update(
-						(current) => crossingEvent(current, crossing, { kind: "hold", conversation, request: event.request }),
-						ctx,
-					);
-				else if (event.kind === "tell")
-					await store.update((current) => crossingEvent(current, crossing, { kind: "tell" }, conversation), ctx);
-				else if (event.kind === "released")
-					await store.update(
-						(current) => crossingEvent(current, crossing, { kind: "released" }, conversation),
-						ctx,
-					);
-				else if (event.kind === "told")
-					await store.update((current) => markTold(current, crossing, conversation), ctx);
-				else if (event.choice !== "ask")
-					await store.update(
-						(current) =>
-							crossingEvent(
-								current,
-								crossing,
-								{ kind: "answer", choice: event.choice, by: event.by, at },
-								conversation,
-							),
-						ctx,
-					);
-				else await ask(crossing, session, conversation, event.by, at, ctx);
-				const state = store.value.value.crossings[crossing]?.state.kind;
-				return state === undefined ? null : { state };
+				if (row === undefined) return null;
+				if (asks) ask(row, session);
+				return { state: row.state.kind };
 			},
 			refresh: async () => {
 				for (const key of Object.keys(store.value.value.roots)) askRun(key);
@@ -821,52 +785,34 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		};
 
 		/**
-		 * Asks the owner of the change of crossing `crossing`, in their session. The crossing is `asked` at once, with no
-		 * request yet; the question is raised after, so the held call's hook never waits for it. Only a held crossing is
-		 * asked: a repeated answer does nothing.
+		 * Asks the owner of the change of crossing `row`, in their session. The crossing is `asked` already, with no
+		 * request yet: the held call's hook never waits for the question.
 		 */
-		async function ask(
-			crossing: string,
-			session: string,
-			conversation: string,
-			by: string,
-			at: number,
-			ctx: Ctx<PiRoamPrincipal>,
-		) {
-			const row = store.value.value.crossings[crossing];
-			// The hold may not have reached the server (its report is bounded): the answer holds it first.
-			if (row?.state.kind === "open")
-				await store.update(
-					(current) => crossingEvent(current, crossing, { kind: "hold", conversation, request: "" }),
-					ctx,
-				);
-			else if (row?.state.kind !== "held") return;
-			const person = store.value.value.sessions[row.changer]?.person ?? null;
-			await store.update(
-				(current) =>
-					crossingEvent(current, crossing, {
-						kind: "answer",
-						choice: "ask",
-						by,
-						at,
-						asked: { person: person?.name ?? "", request: "" },
-					}),
-				ctx,
-			);
-			const engine = live;
-			if (engine === undefined) return;
-			void raiseQuestion(crossing, session, engine).catch(async () => {
-				await store.update((current) => crossingEvent(current, crossing, { kind: "released" }), engine);
+		function ask(row: CrossingRow, session: string): void {
+			void work.run(async () => {
+				const ctx = live;
+				if (ctx === undefined) return;
+				let request = "";
+				try {
+					request = await raiseQuestion(row, session, ctx);
+				} catch {
+					await save((current) => crossingEvent(current, row.id, { kind: "released", request: "" }));
+					return;
+				}
+				await save((current) => {
+					const now = current.crossings[row.id];
+					// The contract changed in the meantime: the question is about the earlier one, so it decides nothing.
+					if (now?.state.kind !== "asked" || now.state.request !== "" || !sameContract(now, row)) return current;
+					const state = { ...now.state, request };
+					return { ...current, crossings: { ...current.crossings, [row.id]: { ...now, state } } };
+				});
 			});
 		}
 
-		async function raiseQuestion(crossing: string, session: string, ctx: Ctx<PiRoamPrincipal>) {
+		async function raiseQuestion(row: CrossingRow, session: string, ctx: Ctx<PiRoamPrincipal>): Promise<string> {
 			const value = store.value.value;
-			const row = value.crossings[crossing];
-			if (row === undefined) return;
-			const owner = value.sessions[row.changer];
+			const person = value.sessions[row.changer]?.person ?? null;
 			const consumer = value.sessions[session];
-			const person = owner?.person ?? null;
 			const hidden = consumer?.private === true;
 			const raised = await raiseAsServer(
 				things,
@@ -886,23 +832,49 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					},
 					why: "Another session is about to edit a file that uses your change.",
 					by: { kind: "thing", thing: id as ThingId },
+					// The held call waits no longer than this.
+					lasts: ASK_WAIT_MS,
 					...(person === null ? {} : { to: [person.person as PersonId] }),
 				},
 				ctx,
 			);
-			await store.update((current) => {
-				const now = current.crossings[crossing];
-				if (now?.state.kind !== "asked" || now.state.request !== "") return current;
-				return {
-					...current,
-					crossings: {
-						...current.crossings,
-						[crossing]: { ...now, state: { ...now.state, request: raised.request } },
-					},
-				};
-			}, ctx);
+			return raised.request;
 		}
 	});
+}
+
+/** The store after the gate event of `cross` on the crossing `row`. */
+function gateEvent(store: Store, row: CrossingRow, cross: Cross, at: number): Store {
+	const { event, call, conversation } = cross;
+	const held = { call, told: conversation };
+	switch (event.kind) {
+		case "hold":
+			return crossingEvent(store, row.id, { kind: "hold", conversation, request: event.request }, { call });
+		case "tell":
+		case "released":
+			return crossingEvent(store, row.id, { kind: event.kind }, held);
+		case "told":
+			return markTold(store, row.id, held);
+		case "passed":
+			return untold(store, row.id, held);
+		case "answer": {
+			const { choice, by } = event;
+			if (choice !== "ask") return crossingEvent(store, row.id, { kind: "answer", choice, by, at }, held);
+			const owner = store.sessions[row.changer];
+			// The store has no name of the owner of a Private session.
+			const person = owner === undefined || owner.private ? "" : (owner.person?.name ?? "");
+			return crossingEvent(
+				store,
+				row.id,
+				{ kind: "answer", choice, by, at, asked: { person, request: "" } },
+				{ call },
+			);
+		}
+	}
+}
+
+function sameContract(a: CrossingRow, b: CrossingRow): boolean {
+	return a.before === b.before && a.after === b.after;
 }
 
 function replyOf(result: unknown): "adopt" | "proceed" | undefined {
@@ -928,9 +900,9 @@ function failureOf(result: Exclude<RunResult, { kind: "ok" }>): Extract<RunOutco
 		case "not-installed":
 			return { kind: "status", status: { kind: "no-fallow" } };
 		case "failed":
-			return failed(`Fallow stopped with exit code ${result.exitCode}.`, result.stderr);
+			return failed(`Fallow stopped with exit code ${result.exitCode}.`, readFailure(result.output));
 		case "timeout":
-			return failed(`Fallow took longer than ${Math.round(RUN_TIMEOUT_MS / 1000)} s.`, "");
+			return failed(`Fallow took longer than ${Math.round(result.timeout / 1000)} s.`, "");
 		case "too-large":
 			return failed(`Fallow's output is larger than ${Math.round(result.limit / 1024 / 1024)} MiB.`, "");
 		case "error":

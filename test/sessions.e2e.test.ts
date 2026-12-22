@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
-import { CHANGE_CONTRACT, changeContract, DIALOG, EDIT_DIALOG_OLD, Scene, toolResults } from "./scene.ts";
+import {
+	CHANGE_CONTRACT,
+	changeContract,
+	DIALOG,
+	EDIT_DIALOG_NEW,
+	EDIT_DIALOG_OLD,
+	Scene,
+	toolResults,
+} from "./scene.ts";
 
 let scene: Scene | undefined;
 
@@ -48,6 +56,7 @@ it("a Private change holds the edit of another session and tells it nothing of t
 		EDIT_DIALOG_OLD,
 		callAnswer("codemode", { code }),
 		EDIT_DIALOG_OLD,
+		EDIT_DIALOG_NEW,
 		"Done.",
 	]);
 	await scene.send(b);

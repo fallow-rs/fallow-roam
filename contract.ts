@@ -12,6 +12,7 @@ import {
 	lit,
 	method,
 	nul,
+	num,
 	obj,
 	oneOf,
 	opt,
@@ -50,6 +51,8 @@ export const Report = obj({
 	folder: str({ max: 4096 }),
 	/** The path as the tool got it: relative to `folder`, or full. */
 	path: str({ max: 4096 }),
+	/** The key of what the call did (`callKey`). */
+	call: str({ max: 200 }),
 });
 export type Report = Static<typeof Report>;
 
@@ -69,6 +72,8 @@ export const GateEvent = union([
 	obj({ kind: lit("released") }),
 	/** The gate let a call go after a decision: it holds no more calls of this conversation for the crossing. */
 	obj({ kind: lit("told") }),
+	/** The answer to a "tell" came too late: the call passed, and the agent was not told. */
+	obj({ kind: lit("passed") }),
 ]);
 export type GateEvent = Static<typeof GateEvent>;
 
@@ -83,13 +88,18 @@ export const Cross = obj({
 	file: str({ max: 4096 }),
 	/** The session that changed the contract. */
 	changer: str({ max: 200 }),
-	/** The key of the change, as the index gives it. */
+	/** The keys of the change and of its contract, as the index gave them to the gate. */
 	change: str({ max: 200 }),
+	contract: str({ max: 200 }),
+	/** The key of what the held call does (`callKey`). */
+	call: str({ max: 200 }),
+	/** Until when the event counts (ms since the epoch): the gate lets the call go after it. `null`: always. */
+	until: union([num(), nul()]),
 	event: GateEvent,
 });
 export type Cross = Static<typeof Cross>;
 
-/** The state of the crossing after a gate event: `null` when its change is gone. */
+/** The state of the crossing after a gate event: `null` when it has no effect (the change is gone or newer, or it is late). */
 export const Crossed = union([obj({ state: str() }), nul()]);
 
 /** How a Fallow run on a machine ended, for an agent tool. */
@@ -179,7 +189,10 @@ export const BoardKind = commonsPlugin.thing("board", {
 	input: obj({ gate: opt(GateMode), base: opt(str({ min: 1, max: 200 })) }),
 });
 
-/** The crossing card: a person in the consumer session decides before the held edit runs. */
+/**
+ * The crossing card: a person in the consumer session decides before the held edit runs. For a Private changer it has
+ * no name, no path and no code, of the held call neither, and its one choice is to ask the owner.
+ */
 export const CrossingInput = obj({
 	/** The session that changed the contract: `null` name for a Private one. */
 	changer: obj({ letter: str(), name: union([str(), nul()]), person: union([str(), nul()]) }),
@@ -191,7 +204,7 @@ export const CrossingInput = obj({
 	others: int({ min: 0 }),
 	/** The held call. */
 	call: obj({ tool: str(), file: str(), excerpt: str({ max: 2000 }) }),
-	/** Whether the owner can be asked (a person is known). */
+	/** Whether the owner can be asked: a person is known, or the changer is Private. */
 	askable: bool(),
 });
 export type CrossingInput = Static<typeof CrossingInput>;
@@ -207,10 +220,13 @@ export const CrossingRequest = commonsPlugin.request("crossing", {
 	title: messages.message("crossingTitle"),
 	describe: ({ export: exported, call }) =>
 		exported === ""
-			? `A crossing before an edit of ${call.file}`
+			? "A crossing with a private session before an edit"
 			: `${exported} changed before an edit of ${call.file}`,
-	waiting: "Waiting for a person: adopt the new contract, ask the owner, or proceed",
+	waiting: "Waiting for a person to decide about the crossing",
 });
+
+/** How long a held call waits for the owner of a change, in ms. The question ends then too. */
+export const ASK_WAIT_MS = 15 * 60_000;
 
 /** The question to the owner of the change, raised by the server in the owner's session. */
 export const AskInput = obj({

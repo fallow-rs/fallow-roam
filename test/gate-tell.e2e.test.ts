@@ -2,6 +2,7 @@
 // the contract of `quoteRefund`; session B is about to edit a file that uses it.
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
+import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
 import { changeContract, DIALOG, dialog, EDIT_DIALOG_NEW, EDIT_DIALOG_OLD, Scene, toolResults } from "./scene.ts";
 
 let scene: Scene | undefined;
@@ -56,4 +57,43 @@ it("holds the first edit of a session in a second work tree of the repository", 
 	assert.match(dialog(scene, tree), /booking\.legs\.map/);
 	assert.doesNotMatch(dialog(scene), /booking\.legs\.map/, "the other work tree is untouched");
 	await scene.boardWhen((now) => now.crossings.some((row) => row.state.kind === "aligned"), "aligned");
+});
+
+it("tell: the held call sent again is no answer to the contract; another edit is", async () => {
+	scene = await Scene.start({ gate: "tell" });
+	await changeContract(scene);
+	const b = await scene.session("Refund dialog copy", [
+		EDIT_DIALOG_OLD,
+		EDIT_DIALOG_OLD,
+		"Same.",
+		EDIT_DIALOG_NEW,
+		"Done.",
+	]);
+	await scene.send(b);
+	const [first, second] = toolResults(await scene.said(b, "Same."));
+	assert.match(first!, /blocked/);
+	assert.doesNotMatch(second!, /blocked/, "told one time, then passed");
+	const same = await scene.boardWhen(
+		(now) => now.strips.some((strip) => strip.claim.includes(DIALOG)) && !now.status.running,
+		"the claim of the same edit",
+	);
+	assert.equal(same.crossings[0]!.state.kind, "adopting");
+	await scene.send(b);
+	await scene.said(b, "Done.");
+	await scene.boardWhen((now) => now.crossings[0]?.state.kind === "aligned", "aligned");
+});
+
+it("holds the first edit in a second work tree when git is slow: the root is read before the edit", async () => {
+	scene = await Scene.start({ gate: "tell" });
+	const tree = scene.workTree("dialog-copy");
+	await changeContract(scene);
+	scene.slowGit(1_500);
+	const b = await scene.session(
+		"Refund dialog copy",
+		[callAnswer("bash", { command: "sleep 4" }), EDIT_DIALOG_OLD, "Done."],
+		{ folder: tree },
+	);
+	await scene.send(b);
+	const [, held] = toolResults(await scene.said(b, "Done."));
+	assert.match(held!, /changed the contract of `quoteRefund`/);
 });

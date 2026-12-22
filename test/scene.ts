@@ -1,9 +1,9 @@
 // The scene, for the end-to-end tests and the demo script: a real server with real session workers and the test model,
-// the harbourline repository in a temporary folder, Fallow on PATH (the stand-in, or the one of FALLOW_BIN), a project with a Commons, and its
-// sessions. Each step waits on live state, never on a fixed sleep.
+// the harbourline repository in a temporary folder, Fallow on PATH (the stand-in, or the one of FALLOW_BIN), a project
+// with a Commons, and its sessions. Each step waits on live state, never on a fixed sleep.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -168,6 +168,14 @@ export class Scene {
 		const folder = join(this.#temp, name);
 		execFileSync("git", ["worktree", "add", "--quiet", "-b", name, folder], { cwd: this.folder });
 		return folder;
+	}
+
+	/** Makes `git` take `ms` longer to find the root of a work tree. */
+	slowGit(ms: number): void {
+		const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+		const program = join(this.#temp, "bin", "git");
+		const slow = `case "$*" in *--git-common-dir*) sleep ${ms / 1000};; esac`;
+		writeFileSync(program, `#!/bin/sh\n${slow}\nexec "${real}" "$@"\n`, { mode: 0o755 });
 	}
 
 	/** The text of a file of the repository. */
@@ -349,6 +357,12 @@ export const CHANGE_CONTRACT = callAnswer("write", {
 	].join("\n"),
 });
 
+/** Session A changes the contract of `quoteRefund` again. */
+export const CHANGE_AGAIN = callAnswer("edit", {
+	path: "packages/payments/src/refund.ts",
+	edits: [{ oldText: "legs: readonly LegId[]): Quote", newText: "legs: readonly LegId[], at: Date): Quote" }],
+});
+
 /** Session B edits the refund dialog on the old contract. */
 export const EDIT_DIALOG_OLD = callAnswer("edit", {
 	path: "apps/web/src/account/refund-dialog.tsx",
@@ -371,19 +385,22 @@ export const EDIT_DIALOG_NEW = callAnswer("edit", {
 	],
 });
 
-/** The file that session B edits: it uses `quoteRefund`. */
 /** The file whose contract session A changes. */
 export const REFUND = "packages/payments/src/refund.ts";
 
+/** The file that session B edits: it uses `quoteRefund`. */
 export const DIALOG = "apps/web/src/account/refund-dialog.tsx";
 
 export function dialog(scene: Scene, folder: string = scene.folder): string {
 	return readFileSync(join(folder, DIALOG), "utf8");
 }
 
-/** Session A changes the contract; answers when the board shows the change, and how long that took after the write. */
-export async function changeContract(scene: Scene) {
-	const a = await scene.session("Partial refunds", [CHANGE_CONTRACT, "Done."]);
+/**
+ * Session A changes the contract; answers when the board shows the change, and how long that took after the write.
+ * `more`: what its agent does on the next messages.
+ */
+export async function changeContract(scene: Scene, more: readonly string[] = []) {
+	const a = await scene.session("Partial refunds", [CHANGE_CONTRACT, "Done.", ...more]);
 	await scene.send(a);
 	await scene.said(a, "Done.");
 	const started = performance.now();
