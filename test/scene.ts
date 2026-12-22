@@ -1,0 +1,418 @@
+// The scene, for the end-to-end tests and the demo script: a real server with real session workers and the test model,
+// the harbourline repository in a temporary folder, Fallow on PATH (the stand-in, or the one of FALLOW_BIN), a project
+// with a Commons, and its sessions. Each step waits on live state, never on a fixed sleep.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import {
+	type Ctx,
+	BACKGROUND_CONTEXT as context,
+	type FolderPath,
+	idOf,
+	type PiRoamPrincipal,
+	Request,
+	RequestInbox,
+	type SessionId,
+	sessionOf,
+	type ThingId,
+	ThingsList,
+	until,
+	uuidv7,
+	Workspace,
+	type WorkspaceId,
+	withTicks,
+} from "@earendil-works/pi-roam/v1";
+import { Project } from "@earendil-works/pi-roam/v1/coding";
+import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	callAnswer,
+	ids,
+	owner as machineOwner,
+	person as newPerson,
+	type PagePerson,
+	TEST_MODEL_PROVIDER,
+	type TestServer,
+	testModelProvider,
+	testServer,
+	within,
+} from "@earendil-works/pi-roam/v1/testing";
+import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
+import { BoardKind } from "../contract.ts";
+import { installFallow, prepareRepository } from "../demo/setup.ts";
+import type { Board, GateMode } from "../model/schemas.ts";
+import { pluginFolder } from "./plugin-folder.ts";
+
+/** The Fallow on the machine: the stand-in with a contract delta, the stand-in acting as 3.59.1, or none. */
+export type FallowKind = "delta" | "unsupported" | "none";
+
+export type SceneOptions = {
+	readonly gate: GateMode;
+	readonly fallow?: FallowKind;
+	readonly privateSessions?: boolean;
+	/** Adds files to the repository before its first commit. */
+	readonly prepare?: (folder: string) => void;
+	/** False: a server without the plugin, and so a project without a Commons. */
+	readonly plugin?: boolean;
+};
+
+/** Who each step acts as, when it is not the owner. */
+type Who = PagePerson | undefined;
+
+export type SessionOptions = {
+	readonly private?: boolean;
+	/** Where it works; left out: the project's folder. */
+	readonly folder?: string;
+	/** Who makes it; left out: the owner. */
+	readonly by?: PagePerson;
+};
+
+const PATH = process.env.PATH ?? "";
+
+/** `PATH` without the folders that hold a Fallow: a developer's machine can have one installed. */
+const PATH_WITHOUT_FALLOW = PATH.split(delimiter)
+	.filter((folder) => !existsSync(join(folder, "fallow")))
+	.join(delimiter);
+
+export class Scene {
+	t!: TestServer;
+	folder!: FolderPath;
+	owner!: PagePerson;
+	home!: WorkspaceId;
+	board!: ThingId;
+	#temp!: string;
+	#plugin!: string;
+
+	static async start(options: SceneOptions): Promise<Scene> {
+		const scene = new Scene();
+		await scene.#start(options);
+		return scene;
+	}
+
+	async #start(options: SceneOptions): Promise<void> {
+		this.#temp = await mkdtemp(join(tmpdir(), "commons-"));
+		const folder = join(this.#temp, "harbourline");
+		prepareRepository(folder, options.prepare);
+		this.folder = ids.folder(folder);
+		const fallow = options.fallow ?? "delta";
+		// The machine's commands run in this process's environment: the stand-in goes first on PATH.
+		const real = fallow === "delta" ? process.env.FALLOW_BIN : undefined;
+		process.env.PATH =
+			fallow === "none" ? PATH_WITHOUT_FALLOW : `${installFallow(join(this.#temp, "bin"), real)}:${PATH}`;
+		if (fallow === "unsupported") process.env.FALLOW_STANDIN = "unsupported";
+		else delete process.env.FALLOW_STANDIN;
+		this.#plugin = pluginFolder();
+		this.t = await testServer(
+			{ plugins: options.plugin === false ? [TEST_MODEL_PROVIDER] : [this.#plugin, TEST_MODEL_PROVIDER] },
+			context,
+		);
+		this.owner = await machineOwner(this.t, context);
+		const made = await this.asServer(async (ctx) => {
+			const things = await ctx.get(Things, {});
+			const by = { kind: "person", person: this.owner.person } as const;
+			const pi = await things.pi({}, ctx);
+			const { workspace } = await makeWorkspace(
+				things,
+				Project,
+				{ workspace: pi, name: "Harbourline", input: { folder: this.folder }, by },
+				ctx,
+			);
+			if (options.plugin === false) return { workspace };
+			const board = (
+				await makeThing(things, BoardKind, { workspace, name: "Commons", input: { gate: options.gate }, by }, ctx)
+			).thing;
+			return { workspace, board };
+		});
+		this.home = made.workspace;
+		if (made.board === undefined) return;
+		this.board = made.board;
+		if (options.privateSessions === true)
+			await this.as(async (ctx) => (await this.configure(ctx)).setPrivateSessions({ on: true }, ctx));
+	}
+
+	async close(): Promise<void> {
+		await this.t?.close(context);
+		process.env.PATH = PATH;
+		delete process.env.FALLOW_STANDIN;
+		await rm(this.#temp, { recursive: true, force: true });
+		if (this.#plugin !== undefined) await rm(dirname(this.#plugin), { recursive: true, force: true });
+	}
+
+	/** Stops the server and starts a new one on the same data. */
+	async restart(): Promise<void> {
+		this.t = await this.t.restart(context);
+	}
+
+	/** A session in the project whose agent follows `script`. */
+	async session(name: string, script: readonly string[], options: SessionOptions = {}): Promise<SessionId> {
+		const session = await this.#session(name, script, options);
+		if (options.private === true) await this.makePrivate(session);
+		return session;
+	}
+
+	async makePrivate(session: SessionId): Promise<void> {
+		await this.as(async (ctx) =>
+			withTicks(await ctx.get(Workspace, { workspace: session }), "share")!.setPrivate({ private: true }, ctx),
+		);
+	}
+
+	async archive(session: SessionId): Promise<void> {
+		await this.as(async (ctx) =>
+			withTicks(await ctx.get(Workspace, { workspace: this.home }), "move")!.archiveWorkspace(
+				{ workspace: session, archived: true },
+				ctx,
+			),
+		);
+	}
+
+	/** A second work tree of the repository, on a branch of its own. */
+	workTree(name: string): string {
+		const folder = join(this.#temp, name);
+		execFileSync("git", ["worktree", "add", "--quiet", "-b", name, folder], { cwd: this.folder });
+		return folder;
+	}
+
+	/** Makes `git` take `ms` longer to find the root of a work tree. */
+	slowGit(ms: number): void {
+		const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+		const program = join(this.#temp, "bin", "git");
+		const slow = `case "$*" in *--git-common-dir*) sleep ${ms / 1000};; esac`;
+		writeFileSync(program, `#!/bin/sh\n${slow}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+	}
+
+	/** The text of a file of the repository. */
+	read(file: string): string {
+		return readFileSync(join(this.folder, file), "utf8");
+	}
+
+	/** The files that differ from the first commit, Fallow's cache left out, sorted. */
+	changedFiles(): string[] {
+		return execFileSync("git", ["status", "--porcelain=v1", "--untracked-files=all", "-z"], {
+			cwd: this.folder,
+			encoding: "utf8",
+		})
+			.split("\0")
+			.filter((line) => line !== "")
+			.map((line) => line.slice(3))
+			.filter((file) => !file.startsWith(".fallow/"))
+			.sort();
+	}
+
+	async #session(name: string, script: readonly string[], { folder, by: maker }: SessionOptions): Promise<SessionId> {
+		const provider = await testModelProvider(
+			this.t,
+			{ workspace: this.home, by: this.owner, script, name: `Model ${name}` },
+			context,
+		);
+		const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+		return this.asServer(async (ctx) => {
+			const things = await ctx.get(Things, {});
+			const by = { kind: "person", person: (maker ?? this.owner).person } as const;
+			const machine = (await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value as MachineId;
+			const at =
+				folder === undefined
+					? {}
+					: { location: { kind: "folder", location: { machine, folder: ids.folder(folder) } } as const };
+			const made = await makeWorkspace(
+				things,
+				SessionWorkspace,
+				{ workspace: this.home, name, input: { model, ...at }, by },
+				ctx,
+			);
+			return sessionOf(made.workspace);
+		});
+	}
+
+	/** Sends `text` to the session's main conversation. */
+	async send(session: SessionId, text = "Go.", who?: Who): Promise<void> {
+		await this.as(async (ctx) => {
+			const feed = await this.mainOf(session, ctx);
+			await withTicks(feed, "send")!.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ctx);
+		}, who);
+	}
+
+	/** A new person with the role Editor in the project. */
+	async person(name: string): Promise<PagePerson> {
+		return newPerson(this.t, { name, in: [this.home] }, context);
+	}
+
+	/** Waits until the session's agent said `text`. */
+	async said(session: SessionId, text: string): Promise<ConversationView> {
+		return this.as(async (ctx) => {
+			const read = withTicks(await this.mainOf(session, ctx), "read")!;
+			const seen = (view: unknown) =>
+				(view as ConversationView | null)?.entries.some(
+					(entry) => entry.kind === "pi.assistant" && textOf(entry) === text,
+				) ?? false;
+			return (await until(read.view, seen, within(`"${text}"`, ctx))) as ConversationView;
+		});
+	}
+
+	/** The board as the owner sees it, once `test` holds. */
+	async boardWhen(test: (board: Board) => boolean, what: string): Promise<Board> {
+		return this.as(async (ctx) => {
+			const read = withTicks(
+				await ctx.get(BoardKind.contract, { workspace: this.home, thing: this.board }),
+				"read",
+			)!;
+			return (await until(read.board, test, within(what, ctx))) as Board;
+		});
+	}
+
+	async configure(ctx: Ctx<PiRoamPrincipal>) {
+		return withTicks(await ctx.get(BoardKind.contract, { workspace: this.home, thing: this.board }), "configure")!;
+	}
+
+	/** The first open request of type `type` in the owner's Inbox. */
+	async request(type: "crossing" | "ask", who?: Who): Promise<{ request: string; input: unknown }> {
+		const name = `fallow.commons.${type}`;
+		return this.as(async (ctx) => {
+			const inbox = await ctx.get(RequestInbox, {});
+			const watching = await inbox.revision.watch(ctx);
+			try {
+				for (;;) {
+					const revision = inbox.revision.value;
+					const row = (await inbox.actionablePage({ limit: 20 }, ctx)).rows.find((one) => one.type === name);
+					if (row !== undefined) {
+						const read = await (await ctx.get(Request, { request: row.request })).read!({}, ctx);
+						return { request: row.request, input: (read as { input?: unknown }).input };
+					}
+					await until(inbox.revision, (now) => now !== revision, within(`the ${type} request`, ctx));
+				}
+			} finally {
+				await watching.stop();
+			}
+		}, who);
+	}
+
+	async answer(request: string, answer: Record<string, string>, who?: Who): Promise<void> {
+		await this.as(
+			async (ctx) => (await ctx.get(Request, { request: request as never })).answer!({ answer }, ctx),
+			who,
+		);
+	}
+
+	async mainKey(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
+		const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
+		const [row] = (await until(things.list, (list) => list.rows.length > 0, within("the agent's row", ctx))).rows;
+		const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
+		return (await until(agent.main, (key) => key !== null, within("the main conversation", ctx)))!;
+	}
+
+	async mainOf(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
+		return ctx.get(AgentConversation, { session, conversation: await this.mainKey(session, ctx) });
+	}
+
+	asServer<T>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>): Promise<T> {
+		return this.t.host.root(fn, context);
+	}
+
+	async as<T>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<T>, who: Who = this.owner): Promise<T> {
+		return (await this.t.client(who, context)).root(fn, context);
+	}
+}
+
+/** The tool results of a conversation, as the agent got them. */
+export function toolResults(view: ConversationView): string[] {
+	return resultMessages(view).map((message) =>
+		message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+	);
+}
+
+/** When each tool call of a conversation ended, by the clock of its worker. */
+export function toolEnds(view: ConversationView): number[] {
+	return resultMessages(view).map((message) => message.timestamp);
+}
+
+function resultMessages(view: ConversationView) {
+	return view.entries
+		.filter((entry) => entry.kind === "pi.tool-result")
+		.flatMap((entry) => (entry as EntryRecord).model ?? [])
+		.filter((message) => message.role === "toolResult");
+}
+
+function textOf(entry: EntryRecord): string | undefined {
+	const message = entry.model?.[0];
+	if (message?.role !== "assistant") return undefined;
+	return message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+}
+
+// The scripted calls of the scene.
+
+/** Session A changes the contract of `quoteRefund`: a refund for some legs only. */
+export const CHANGE_CONTRACT = callAnswer("write", {
+	path: "packages/payments/src/refund.ts",
+	content: [
+		'import type { Booking, LegId, Quote } from "./types";',
+		"",
+		"/** The share of a fare that a refund keeps back as a fee. */",
+		"const FEE_SHARE = 0.1;",
+		"",
+		"/** The refund for the legs `legs` of a booking that did not depart, less the fee. */",
+		"export function quoteRefund(booking: Booking, legs: readonly LegId[]): Quote {",
+		"\tconst open = booking.legs.filter((leg) => !leg.departed && legs.includes(leg.id));",
+		"\tconst fares = open.reduce((sum, leg) => sum + leg.fareCents, 0);",
+		"\tconst fee = Math.round(fares * FEE_SHARE) + booking.feeCents;",
+		"\treturn { bookingId: booking.id, refundCents: Math.max(0, fares - fee) };",
+		"}",
+		"",
+	].join("\n"),
+});
+
+/** Session A changes the contract of `quoteRefund` again. */
+export const CHANGE_AGAIN = callAnswer("edit", {
+	path: "packages/payments/src/refund.ts",
+	edits: [{ oldText: "legs: readonly LegId[]): Quote", newText: "legs: readonly LegId[], at: Date): Quote" }],
+});
+
+/** Session B edits the refund dialog on the old contract. */
+export const EDIT_DIALOG_OLD = callAnswer("edit", {
+	path: "apps/web/src/account/refund-dialog.tsx",
+	edits: [
+		{
+			oldText: "<p>Refund: {money(quote.refundCents)}</p>",
+			newText: "<p>You get back {money(quote.refundCents)}</p>",
+		},
+	],
+});
+
+/** Session B edits the refund dialog for the new contract. */
+export const EDIT_DIALOG_NEW = callAnswer("edit", {
+	path: "apps/web/src/account/refund-dialog.tsx",
+	edits: [
+		{
+			oldText: "const quote = quoteRefund(booking);",
+			newText: "const quote = quoteRefund(\n\t\tbooking,\n\t\tbooking.legs.map((leg) => leg.id),\n\t);",
+		},
+	],
+});
+
+/** The file whose contract session A changes. */
+export const REFUND = "packages/payments/src/refund.ts";
+
+/** The file that session B edits: it uses `quoteRefund`. */
+export const DIALOG = "apps/web/src/account/refund-dialog.tsx";
+
+export function dialog(scene: Scene, folder: string = scene.folder): string {
+	return readFileSync(join(folder, DIALOG), "utf8");
+}
+
+/**
+ * Session A changes the contract; answers when the board shows the change, and how long that took after the write.
+ * `more`: what its agent does on the next messages.
+ */
+export async function changeContract(scene: Scene, more: readonly string[] = []) {
+	const a = await scene.session("Partial refunds", [CHANGE_CONTRACT, "Done.", ...more]);
+	await scene.send(a);
+	await scene.said(a, "Done.");
+	const started = performance.now();
+	const board = await scene.boardWhen(
+		(now) => now.strips.some((strip) => strip.changed.includes("quoteRefund")),
+		"the change on the board",
+	);
+	return { a, board, ms: performance.now() - started };
+}

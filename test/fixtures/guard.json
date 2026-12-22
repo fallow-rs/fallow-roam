@@ -1,0 +1,33 @@
+{
+	"files": [
+		{
+			"path": "apps/web/src/account/refund-dialog.tsx",
+			"exists": true,
+			"zone": null,
+			"boundary": {
+				"configured": false,
+				"unrestricted": true,
+				"allowed_zones": [],
+				"allowed_type_only_zones": [],
+				"forbidden_calls": [],
+				"coverage_required": false
+			},
+			"policy_rules": [],
+			"severities": {
+				"boundary_violation": "warn",
+				"boundary_coverage": "warn",
+				"boundary_call_violation": "warn",
+				"policy_violation": "warn"
+			},
+			"notes": ["No boundary zones, rule packs, or bannedDependencies are configured."]
+		}
+	],
+	"protocol_version": 1,
+	"schema_version": 1,
+	"kind": "guard",
+	"exit_code": 0,
+	"type_aware": {
+		"enabled": false,
+		"version": null
+	}
+}

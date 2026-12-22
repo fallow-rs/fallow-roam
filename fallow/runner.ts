@@ -1,0 +1,129 @@
+// Fallow and git on the machine of a session: each command is an argument array (no shell), with a timeout and a bound
+// on its output. Past the bound the command is stopped and the run counts as failed: a cut JSON is no JSON.
+
+import { type Context, withCancel } from "@earendil-works/pi-roam/v1";
+import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/server";
+
+/** How a command ended. */
+export type RunResult =
+	| { readonly kind: "ok"; readonly stdout: string; readonly ms: number }
+	| { readonly kind: "not-installed"; readonly program: string }
+	/** `output`: the last lines of stderr, or of stdout when the command wrote nothing there. */
+	| { readonly kind: "failed"; readonly exitCode: number; readonly output: string; readonly ms: number }
+	/** `timeout`: the bound that passed, in ms. */
+	| { readonly kind: "timeout"; readonly timeout: number }
+	| { readonly kind: "too-large"; readonly limit: number }
+	| { readonly kind: "error"; readonly message: string };
+
+/** The most stdout a brief may give: 16 MiB. A full report of a large monorepo is about 2 MB. */
+export const BRIEF_LIMIT = 16 * 1024 * 1024;
+
+/** The most stdout of a small command (version, guard, workspaces, git). */
+export const SMALL_LIMIT = 1024 * 1024;
+
+/** The lines of output a failure keeps for "Show output". */
+export const OUTPUT_LINES = 20;
+
+/** How long one Fallow run may take, in ms. A cold run of a large repository takes some seconds. */
+export const RUN_TIMEOUT_MS = 120_000;
+
+/** How long a small command may take, in ms. */
+export const SMALL_TIMEOUT_MS = 15_000;
+
+/** The environment of each command: no colour, no pager, no prompt, no telemetry. */
+const ENV: Record<string, string> = {
+	NO_COLOR: "1",
+	GIT_TERMINAL_PROMPT: "0",
+	GIT_OPTIONAL_LOCKS: "0",
+	GIT_PAGER: "cat",
+	FALLOW_TELEMETRY: "0",
+};
+
+type Commands = {
+	readonly version: () => readonly string[];
+	readonly brief: (base: string) => readonly string[];
+	readonly workspaces: () => readonly string[];
+	readonly guard: (files: readonly string[]) => readonly string[];
+	readonly gitRoot: () => readonly string[];
+};
+
+/** A file name as an argument that no command reads as a flag: `./` goes before a name that starts with `-`. */
+const fileArgument = (file: string): string => (file.startsWith("-") ? `./${file}` : file);
+
+/**
+ * Whether `base` can be the ref that a command compares with: git has no ref that starts with `-` or holds a control
+ * character, and a command would read the first as a flag.
+ */
+export const isBase = (base: string): boolean => /^[^\s\-\p{Cc}][^\p{Cc}]*$/u.test(base);
+
+/** The argument arrays the plugin runs. Nothing else builds a command line. */
+export const COMMANDS: Commands = {
+	version: () => ["fallow", "--version"],
+	brief: (base: string) => ["fallow", "audit", "--base", base, "--brief", "--format", "json", "--quiet"],
+	workspaces: () => ["fallow", "project", "workspaces", "--format", "json", "--quiet"],
+	guard: (files: readonly string[]) => ["fallow", "guard", ...files.map(fileArgument), "--format", "json", "--quiet"],
+	/** Two lines: the root of the work tree, and the git folder that all work trees of the repository share. */
+	gitRoot: () => ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+};
+
+/** Runs `argv` in `cwd` on `env`, for at most `timeout` ms, its stdout kept to `limit` characters. */
+export async function run(
+	env: ExecutionEnv,
+	argv: readonly string[],
+	options: { readonly cwd: string; readonly limit: number; readonly timeout: number },
+	context: Context,
+): Promise<RunResult> {
+	const started = performance.now();
+	const cancel = withCancel(context);
+	let stdout = "";
+	let stderr = "";
+	let tooLarge = false;
+	let result: Awaited<ReturnType<ExecutionEnv["exec"]>>;
+	try {
+		result = await env.exec(
+			argv,
+			{
+				cwd: options.cwd,
+				// The environment counts in seconds.
+				timeout: options.timeout / 1000,
+				env: ENV,
+				onOutput: (text, _context, info) => {
+					if (info.stream === "stderr") {
+						if (stderr.length < 64 * 1024) stderr += text;
+						return;
+					}
+					if (tooLarge) return;
+					stdout += text;
+					if (stdout.length > options.limit) {
+						tooLarge = true;
+						stdout = "";
+						cancel.cancel(new Error("fallow: output bound reached"));
+					}
+				},
+			},
+			cancel.context,
+		);
+	} catch (error) {
+		if (tooLarge) return { kind: "too-large", limit: options.limit };
+		context.abortSignal?.throwIfAborted();
+		return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+	}
+	const ms = Math.round(performance.now() - started);
+	if (tooLarge) return { kind: "too-large", limit: options.limit };
+	if (!result.ok) {
+		context.abortSignal?.throwIfAborted();
+		if (result.error.code === "spawn_error") return { kind: "not-installed", program: argv[0] ?? "" };
+		if (result.error.code === "timeout") return { kind: "timeout", timeout: options.timeout };
+		return { kind: "error", message: result.error.message };
+	}
+	if (result.value.exitCode !== 0) {
+		const output = tail(stderr.trim() === "" ? stdout : stderr);
+		return { kind: "failed", exitCode: result.value.exitCode, output, ms };
+	}
+	return { kind: "ok", stdout, ms };
+}
+
+/** The last `OUTPUT_LINES` lines of `text`. */
+export function tail(text: string): string {
+	return text.trimEnd().split("\n").slice(-OUTPUT_LINES).join("\n");
+}

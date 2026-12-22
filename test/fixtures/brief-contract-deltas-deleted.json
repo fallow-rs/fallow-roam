@@ -1,0 +1,520 @@
+{
+	"kind": "audit-brief",
+	"protocol_version": 1,
+	"schema_version": 1,
+	"version": "3.59.1",
+	"command": "audit-brief",
+	"verdict": "warn",
+	"changed_files_count": 3,
+	"base_ref": "main",
+	"head_sha": "0000000",
+	"elapsed_ms": 300,
+	"summary": {
+		"dead_code_findings": 1,
+		"dead_code_has_errors": false,
+		"complexity_findings": 0,
+		"max_cyclomatic": null,
+		"duplication_clone_groups": 0,
+		"invalid_suppression_marker_findings": 0,
+		"invalid_threshold_override_findings": 0,
+		"by_rule": {
+			"unresolved-import": 1
+		},
+		"total_findings": 1
+	},
+	"attribution": {
+		"gate": "new-only",
+		"worsened": "warn",
+		"dead_code_introduced": 1,
+		"dead_code_inherited": 0,
+		"complexity_introduced": 0,
+		"complexity_inherited": 0,
+		"complexity_worsened": 0,
+		"duplication_introduced": 0,
+		"duplication_inherited": 0,
+		"invalid_suppression_marker_introduced": 0,
+		"invalid_suppression_marker_inherited": 0,
+		"invalid_threshold_override_introduced": 0,
+		"invalid_threshold_override_inherited": 0,
+		"styling_introduced": 0,
+		"styling_inherited": 0,
+		"duplication_demoted": 0,
+		"diff_risk_introduced": 0
+	},
+	"decisions": {
+		"decisions": [
+			{
+				"signal_id": "sig:fab191bce9e263e9",
+				"category": "public-api-contract",
+				"question": "`packages/payments/src/index.ts` changes export (quoteRefund) imported by 2 files outside this PR. Does this change break or alter what those callers expect?",
+				"anchor_file": "packages/payments/src/index.ts",
+				"anchor_line": 1,
+				"signal_key": "contract:packages/payments/src/index.ts",
+				"blast": 2,
+				"consequence": 6,
+				"expert": ["demo"],
+				"bus_factor_one": true,
+				"internal_consumer_count": 2,
+				"tradeoff": "2 modules outside the diff consume this contract; changing its shape requires coordinating them."
+			},
+			{
+				"signal_id": "sig:553f4a336ac0dedc",
+				"category": "public-api-contract",
+				"question": "`apps/api/src/routes/refunds.ts` changes export (refundRoute) imported by 1 file outside this PR. Does this change break or alter what those callers expect?",
+				"anchor_file": "apps/api/src/routes/refunds.ts",
+				"anchor_line": 3,
+				"signal_key": "contract:apps/api/src/routes/refunds.ts",
+				"blast": 1,
+				"consequence": 3,
+				"expert": ["demo"],
+				"bus_factor_one": true,
+				"internal_consumer_count": 1,
+				"tradeoff": "1 module outside the diff consumes this contract; changing its shape requires coordinating them."
+			}
+		],
+		"emitted_signal_ids": ["sig:553f4a336ac0dedc", "sig:fab191bce9e263e9"]
+	},
+	"triage": {
+		"files": 3,
+		"hunks": 3,
+		"net_lines": -11,
+		"risk_class": "low",
+		"review_effort": "glance"
+	},
+	"graph_facts": {
+		"exports_added": 0,
+		"api_width_delta": 0,
+		"boundaries_touched": []
+	},
+	"partition": {
+		"units": [
+			{
+				"module_dir": "apps/api/src/routes",
+				"files": ["apps/api/src/routes/refunds.ts"]
+			},
+			{
+				"module_dir": "packages/payments/src",
+				"files": ["packages/payments/src/index.ts"]
+			}
+		],
+		"order": ["packages/payments/src", "apps/api/src/routes"]
+	},
+	"impact_closure": {
+		"affected_count": 4,
+		"affected_not_shown": [
+			"apps/api/src/jobs/refund-batch.ts",
+			"apps/api/src/main.ts",
+			"apps/web/src/account/refund-dialog.tsx",
+			"apps/web/src/main.ts"
+		],
+		"affected_by_dir": [
+			{
+				"dir": "apps/api/src",
+				"count": 1
+			},
+			{
+				"dir": "apps/api/src/jobs",
+				"count": 1
+			},
+			{
+				"dir": "apps/web/src",
+				"count": 1
+			},
+			{
+				"dir": "apps/web/src/account",
+				"count": 1
+			}
+		],
+		"affected_by_dir_omitted": 0,
+		"coordination_gap": [
+			{
+				"changed_file": "apps/api/src/routes/refunds.ts",
+				"consumer_file": "apps/api/src/main.ts",
+				"consumed_symbols": ["refundRoute"],
+				"note": "syntactic attention pointer, not a correctness proof"
+			},
+			{
+				"changed_file": "packages/payments/src/index.ts",
+				"consumer_file": "apps/api/src/jobs/refund-batch.ts",
+				"consumed_symbols": ["quoteRefund"],
+				"note": "syntactic attention pointer, not a correctness proof"
+			},
+			{
+				"changed_file": "packages/payments/src/index.ts",
+				"consumer_file": "apps/web/src/account/refund-dialog.tsx",
+				"consumed_symbols": ["quoteRefund"],
+				"note": "syntactic attention pointer, not a correctness proof"
+			}
+		]
+	},
+	"focus": {
+		"review_here": [
+			{
+				"file": "packages/payments/src/index.ts",
+				"score": {
+					"fan_io": 7,
+					"risk_zone": 0,
+					"change_shape": 2,
+					"total": 9
+				},
+				"label": "review-here",
+				"reason": "fan-in (3 importers), fan-out 1, changes a contract consumed outside the diff",
+				"confidence": ["re-export-indirection"]
+			},
+			{
+				"file": "apps/api/src/routes/refunds.ts",
+				"score": {
+					"fan_io": 3,
+					"risk_zone": 0,
+					"change_shape": 2,
+					"total": 5
+				},
+				"label": "review-here",
+				"reason": "fan-in (1 importer), fan-out 1, changes a contract consumed outside the diff",
+				"confidence": ["re-export-indirection"]
+			}
+		],
+		"deprioritized": []
+	},
+	"deltas": {
+		"boundary_introduced": [],
+		"cycle_introduced": [],
+		"public_api_added": [],
+		"dependency_added": [],
+		"dependency_major_bumped": [],
+		"contract_deltas": {
+			"changed": [],
+			"added": [],
+			"removed": [
+				{
+					"file": "packages/payments/src/refund.ts",
+					"export_name": "quoteRefund",
+					"line": 7,
+					"old_signature": "function quoteRefund(booking: Booking): Quote",
+					"consumer_count": 3,
+					"consumers": [
+						"apps/api/src/jobs/refund-batch.ts",
+						"apps/web/src/account/refund-dialog.tsx",
+						"packages/payments/src/refund.test.ts"
+					],
+					"consumers_in_diff": ["apps/api/src/routes/refunds.ts", "packages/payments/src/index.ts"]
+				}
+			],
+			"incomplete": []
+		}
+	},
+	"weakening": [],
+	"routing": {
+		"units": [
+			{
+				"file": "apps/api/src/routes/refunds.ts",
+				"expert": ["demo"],
+				"bus_factor_one": true
+			},
+			{
+				"file": "packages/payments/src/index.ts",
+				"expert": ["demo"],
+				"bus_factor_one": true
+			},
+			{
+				"file": "packages/payments/src/refund.ts",
+				"expert": ["demo"],
+				"bus_factor_one": true
+			}
+		]
+	},
+	"dead_code": {
+		"schema_version": 1,
+		"version": "3.59.1",
+		"elapsed_ms": 165,
+		"total_findings": 1,
+		"entry_points": {
+			"total": 6,
+			"sources": {
+				"package.json": 6
+			}
+		},
+		"summary": {
+			"total_findings": 1,
+			"unused_files": 0,
+			"unused_exports": 0,
+			"unused_types": 0,
+			"private_type_leaks": 0,
+			"deprecated_exports_in_use": 0,
+			"unused_dependencies": 0,
+			"unused_enum_members": 0,
+			"unused_class_members": 0,
+			"unused_namespace_members": 0,
+			"unused_store_members": 0,
+			"unprovided_injects": 0,
+			"unrendered_components": 0,
+			"unused_component_props": 0,
+			"absent_component_props": 0,
+			"unused_component_emits": 0,
+			"unused_component_inputs": 0,
+			"unused_component_outputs": 0,
+			"unused_svelte_events": 0,
+			"unused_effect_layers": 0,
+			"unused_tagged_errors": 0,
+			"unproduced_catch_tags": 0,
+			"unused_server_actions": 0,
+			"unused_load_data_keys": 0,
+			"unresolved_imports": 1,
+			"unlisted_dependencies": 0,
+			"unlisted_binaries": 0,
+			"duplicate_exports": 0,
+			"duplicate_export_aliases": 0,
+			"type_only_dependencies": 0,
+			"test_only_dependencies": 0,
+			"dev_dependencies_in_production": 0,
+			"stale_suppressions": 0,
+			"unused_catalog_entries": 0,
+			"empty_catalog_groups": 0,
+			"unresolved_catalog_references": 0,
+			"unused_dependency_overrides": 0,
+			"misconfigured_dependency_overrides": 0,
+			"invalid_client_exports": 0,
+			"mixed_client_server_barrels": 0,
+			"misplaced_directives": 0,
+			"route_collisions": 0,
+			"dynamic_segment_name_conflicts": 0,
+			"by_rule": {
+				"unresolved-import": 1
+			}
+		},
+		"findings": [
+			{
+				"rule": "unresolved-import",
+				"finding_id": "dc1:unresolved-import:04c6c7530eacb1eb",
+				"severity": "warn",
+				"location": {
+					"path": "packages/payments/src/index.ts",
+					"line": 1,
+					"col": 9
+				},
+				"actions": [
+					{
+						"type": "resolve-import",
+						"auto_fixable": false,
+						"description": "Fix the import specifier or install the missing module",
+						"note": "Verify the module path and check tsconfig paths configuration"
+					},
+					{
+						"type": "add-to-config",
+						"auto_fixable": false,
+						"description": "Add \"./refund\" to ignoreUnresolvedImports in fallow config",
+						"config_key": "ignoreUnresolvedImports",
+						"value": "./refund",
+						"value_schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json#/properties/ignoreUnresolvedImports/items"
+					},
+					{
+						"type": "suppress-line",
+						"auto_fixable": false,
+						"description": "Suppress with an inline comment above the line",
+						"comment": "// fallow-ignore-next-line unresolved-import"
+					}
+				],
+				"details": {
+					"path": "packages/payments/src/index.ts",
+					"specifier": "./refund",
+					"line": 1,
+					"col": 9,
+					"specifier_col": 28,
+					"introduced": true,
+					"effective_severity": "warn"
+				}
+			}
+		]
+	},
+	"duplication": {
+		"schema_version": 1,
+		"near_clone_groups": [],
+		"clone_families": [],
+		"stats": {
+			"total_files": 1,
+			"files_with_clones": 0,
+			"total_lines": 5,
+			"duplicated_lines": 0,
+			"total_tokens": 51,
+			"duplicated_tokens": 0,
+			"clone_groups": 0,
+			"clone_families": 0,
+			"clone_instances": 0,
+			"duplication_percentage": 0.0
+		},
+		"findings": [],
+		"summary": {
+			"by_rule": {},
+			"total_findings": 0
+		}
+	},
+	"branching": {
+		"split_in_place": [],
+		"tolerance": 2,
+		"scope": {
+			"files_both": 1,
+			"files_added": 0,
+			"files_only_in_base": 1,
+			"test_branch_points": 0,
+			"test_functions": 0,
+			"largest_file_share_of_branch_points": 0.0
+		},
+		"branch_points": {
+			"previous": 0,
+			"current": 0,
+			"delta": 0
+		},
+		"functions": {
+			"previous": 1,
+			"current": 1,
+			"delta": 0
+		},
+		"peak_unit_cyclomatic": {
+			"previous": 1,
+			"current": 1,
+			"delta": 0
+		},
+		"branch_points_only_in_base": 0,
+		"cognitive": {
+			"previous": 0,
+			"current": 0,
+			"delta": 0,
+			"nesting_weight_delta": 0
+		},
+		"by_file": [],
+		"by_file_omitted": 0
+	},
+	"test_reach": {
+		"status": "no-tests",
+		"masking": "no-mocks",
+		"total": 1,
+		"counts": {
+			"direct": 0,
+			"transitive": 0,
+			"mocked-only": 0,
+			"none": 0,
+			"none-file": 1,
+			"framework": 0
+		},
+		"exports": [],
+		"exports_omitted": 0
+	},
+	"type_aware": {
+		"enabled": false,
+		"version": null
+	},
+	"_meta": {
+		"telemetry": {
+			"analysis_run_id": "run_7ee2cdc25a01136c"
+		}
+	},
+	"exit_code": 0,
+	"health": {
+		"schema_version": 1,
+		"summary": {
+			"files_analyzed": 2,
+			"functions_analyzed": 1,
+			"functions_above_threshold": 0,
+			"max_cyclomatic_threshold": 20,
+			"max_cognitive_threshold": 15,
+			"max_crap_threshold": 30.0,
+			"max_unit_size_threshold": 60,
+			"severity_critical_count": 0,
+			"severity_high_count": 0,
+			"severity_moderate_count": 0,
+			"by_rule": {},
+			"total_findings": 0
+		},
+		"sections": ["complexity", "vital-signs", "css"],
+		"vital_signs": {
+			"dead_file_pct": 0.0,
+			"dead_export_pct": 0.0,
+			"avg_cyclomatic": 1.0,
+			"critical_complexity_pct": 0.0,
+			"p90_cyclomatic": 1,
+			"cyclomatic_population": {
+				"functions": {
+					"count": 1,
+					"sum": 1,
+					"max": 1
+				},
+				"modules": {
+					"count": 0,
+					"sum": 0,
+					"max": null
+				},
+				"templates": {
+					"count": 0,
+					"sum": 0,
+					"max": null
+				}
+			},
+			"maintainability_avg": 96.6,
+			"maintainability_low_pct": 0.0,
+			"unused_dep_count": 2,
+			"unused_deps_per_k_files": 1000.0,
+			"circular_dep_count": 0,
+			"circular_deps_per_k_files": 0.0,
+			"counts": {
+				"total_files": 2,
+				"total_exports": 6,
+				"dead_files": 0,
+				"dead_exports": 0,
+				"total_lines": 11,
+				"files_scored": 1,
+				"total_deps": 0
+			},
+			"unit_size_profile": {
+				"low_risk": 100.0,
+				"medium_risk": 0.0,
+				"high_risk": 0.0,
+				"very_high_risk": 0.0
+			},
+			"functions_over_60_loc_per_k": 0.0,
+			"unit_interfacing_profile": {
+				"low_risk": 100.0,
+				"medium_risk": 0.0,
+				"high_risk": 0.0,
+				"very_high_risk": 0.0
+			},
+			"p95_fan_in": 1,
+			"coupling_high_pct": 0.0,
+			"total_loc": 11
+		},
+		"findings": []
+	},
+	"architecture": {
+		"schema_version": 1,
+		"total_findings": 0,
+		"summary": {
+			"circular_dependencies": 0,
+			"re_export_cycles": 0,
+			"package_cycles": 0,
+			"boundary_violations": 0,
+			"boundary_coverage_violations": 0,
+			"boundary_call_violations": 0,
+			"policy_violations": 0,
+			"total_findings": 0,
+			"by_rule": {}
+		},
+		"findings": []
+	},
+	"workspace_diagnostics": [
+		{
+			"path": "node_modules",
+			"kind": "node-modules-missing",
+			"message": "'node_modules' does not exist. Package exports and conditional exports cannot be read, framework plugins that activate on an installed package stay inactive, and dependency classification degrades, so imports and dependencies can be misreported. Run npm install / pnpm install / yarn / bun install first.",
+			"degrades_analysis": true
+		},
+		{
+			"path": ".",
+			"kind": "boundaries-not-configured",
+			"message": "No architecture boundaries are configured, so the boundary detector did not run and its violation counts are zero because nothing was measured. Add `boundaries` to the config, or set `boundary-violation` to off to state that the check is not wanted."
+		},
+		{
+			"path": ".",
+			"kind": "rule-packs-not-configured",
+			"message": "No rule packs are configured, so the policy detector did not run and its violation counts are zero because nothing was measured. Add `rulePacks` to the config, or set `policy-violation` to off to state that the check is not wanted."
+		}
+	]
+}

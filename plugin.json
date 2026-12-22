@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "fallow.commons",
+	"version": "0.1.0",
+	"title": "Fallow Commons",
+	"description": "Shows when one session's change reaches the work of another session, before the edit."
+}

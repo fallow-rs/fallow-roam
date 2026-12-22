@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "fallow.probe",
+	"version": "0.0.1",
+	"title": "Fallow gate probe",
+	"description": "Spike only: records each edit and write call that a part's beforeTool sees, and holds some of them."
+}
