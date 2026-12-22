@@ -163,7 +163,9 @@ for (const [size, viewport] of [
 			const clear = within(page.screen.getByRole("region", { name: /^Clear to land/ }));
 			const text = clear.getByText("Lands 1st").compareDocumentPosition(clear.getByText("Lands 2nd"));
 			assert.equal(text, 4, "the first to land stands first");
-			clear.getByText("Aligned. Land A (Mira) first, then B (Jonas).");
+			clear.getByText(
+				"B (Jonas) changed the file after it got the new contract. Fallow does not check the call. Land A (Mira) first, then B (Jonas).",
+			);
 			page.screen.getByText("No session edits a file in the reach of another change.");
 		});
 	});
@@ -417,23 +419,32 @@ describe("the crossing card", () => {
 		assert.deepEqual(buttons(page), ["Adopt their contract", "Proceed on the old contract"]);
 	});
 
-	it("shows no contract of a Private session and does not offer to adopt it", async () => {
+	it("shows a private session with no name, path or code, and the one choice to ask its owner", async () => {
+		const answers: Choice[] = [];
 		const { page } = await start(
 			<CrossingCard
-				{...form({
-					...input,
-					changer: { letter: "A", name: null, person: null },
-					export: "",
-					changedFile: null,
-					line: null,
-					before: null,
-					after: null,
-					askable: false,
-				})}
+				{...form(
+					{
+						...input,
+						changer: { letter: "A", name: null, person: null },
+						export: "",
+						changedFile: null,
+						line: null,
+						before: null,
+						after: null,
+						others: 0,
+						call: { tool: "edit", file: "", excerpt: "" },
+						askable: true,
+					},
+					{ answer: async ({ choice }) => void answers.push(choice) },
+				)}
 			/>,
 		);
-		await page.screen.findByText("This contract is of a Private session.");
-		assert.deepEqual(buttons(page), ["Proceed on the old contract"]);
+		await page.screen.findByText("A private session changed a contract that this edit uses.");
+		assert.deepEqual(buttons(page), ["Ask its owner"]);
+		assert.equal(document.querySelector("[data-commons-card] code"), null, "no code and no path");
+		fireEvent.click(page.screen.getByRole("button", { name: "Ask its owner" }));
+		assert.deepEqual(answers, ["ask"]);
 	});
 
 	it("shows the answer, and no buttons, after it", async () => {

@@ -534,6 +534,13 @@
 	gap: var(--semantic-dimension-space-gap-small);
 }
 
+/* A finger needs 44 px. The buttons of Elanor are 32 px high at every width. */
+@media (width < 48rem), (pointer: coarse) {
+	.actions > button {
+		min-block-size: 44px;
+	}
+}
+
 @container (width >= 32rem) {
 	.sides {
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

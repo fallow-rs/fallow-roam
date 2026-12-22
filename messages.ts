@@ -87,7 +87,9 @@ export const messages = commonsPlugin.messages({
 		stateAsked: (person: string) =>
 			person === "" ? "The edit waits for the owner of the change." : `The edit waits for ${person}.`,
 		stateAdopting: "The agent has the new contract and writes the call again.",
-		stateAligned: (first: string, second: string) => `Aligned. Land ${first} first, then ${second}.`,
+		stateAligned: (first: string, second: string) =>
+			`${second} changed the file after it got the new contract. Fallow does not check the call. ` +
+			`Land ${first} first, then ${second}.`,
 		stateProceeded: "The edit went on with the old contract. Fix the call before both sessions land.",
 		stale: "From an older run of Fallow",
 		theirSide: "Their contract",
@@ -146,11 +148,13 @@ export const messages = commonsPlugin.messages({
 			`${who} changed this contract.${
 				others === 0 ? "" : others === 1 ? " 1 more file uses it." : ` ${others} more files use it.`
 			}`,
+		cardLinePrivate: "A private session changed a contract that this edit uses.",
 		cardFailed: "The answer did not arrive. Try again.",
 		answeredAdopt: "You chose: adopt their contract.",
 		answeredAsk: "You chose: ask the owner.",
 		answeredProceed: "You chose: proceed on the old contract.",
 		adopt: "Adopt their contract",
+		askItsOwner: "Ask its owner",
 		askOwner: (who: string) => `Ask ${who}`,
 		proceed: "Proceed on the old contract",
 		// The question to the owner of the change.

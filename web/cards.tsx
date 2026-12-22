@@ -20,7 +20,7 @@ export function CrossingCard({
 	const { t } = useMessages(messages);
 	const { changer, call } = input;
 	const hidden = changer.name === null;
-	const who = changer.person ?? (hidden ? t("privateSession") : `${changer.letter}, "${changer.name}"`);
+	const who = changer.person ?? `${changer.letter}, "${changer.name}"`;
 	const place =
 		input.changedFile === null ? undefined : `${input.changedFile}${input.line === null ? "" : `:${input.line}`}`;
 	const choose = (choice: Choice) => void answer({ choice });
@@ -33,42 +33,48 @@ export function CrossingCard({
 						<code className={styles.name}>{input.export}</code>:{" "}
 					</>
 				)}
-				{t("cardLine", who, input.others)}
+				{hidden ? t("cardLinePrivate") : t("cardLine", who, input.others)}
 			</p>
-			<div className={styles.sides}>
-				<Side letter={changer.letter} place={place} title={t("theirSide")}>
-					{hidden ? (
-						<p className={styles.quiet}>{t("hiddenContract")}</p>
-					) : (
+			{hidden ? (
+				<p className={styles.quiet}>{t("hiddenContract")}</p>
+			) : (
+				<div className={styles.sides}>
+					<Side letter={changer.letter} place={place} title={t("theirSide")}>
 						<Contract after={input.after} before={input.before} />
-					)}
-				</Side>
-				<div className={styles.side}>
-					<div className={styles.sideHead}>
-						<span className={styles.sideTitle}>{t("yourCall")}</span>
-						<span className={styles.muted}>{call.tool}</span>
-					</div>
-					{call.excerpt === "" ? null : <Code lines={diffLines(call.excerpt, call.tool === "edit")} />}
-					<div className={styles.place}>
-						<Path path={call.file} />
+					</Side>
+					<div className={styles.side}>
+						<div className={styles.sideHead}>
+							<span className={styles.sideTitle}>{t("yourCall")}</span>
+							<span className={styles.muted}>{call.tool}</span>
+						</div>
+						{call.excerpt === "" ? null : <Code lines={diffLines(call.excerpt, call.tool === "edit")} />}
+						<div className={styles.place}>
+							<Path path={call.file} />
+						</div>
 					</div>
 				</div>
-			</div>
+			)}
 			{canAnswer ? (
 				<div className={styles.actions}>
-					{hidden ? null : (
-						<Button disabled={pending} onClick={() => choose("adopt")} type="button">
-							{t("adopt")}
+					{hidden ? (
+						<Button disabled={pending} onClick={() => choose("ask")} type="button">
+							{t("askItsOwner")}
 						</Button>
+					) : (
+						<>
+							<Button disabled={pending} onClick={() => choose("adopt")} type="button">
+								{t("adopt")}
+							</Button>
+							{input.askable && changer.person !== null ? (
+								<Button disabled={pending} hierarchy="secondary" onClick={() => choose("ask")} type="button">
+									{t("askOwner", changer.person)}
+								</Button>
+							) : null}
+							<Button disabled={pending} hierarchy="tertiary" onClick={() => choose("proceed")} type="button">
+								{t("proceed")}
+							</Button>
+						</>
 					)}
-					{input.askable && changer.person !== null ? (
-						<Button disabled={pending} hierarchy="secondary" onClick={() => choose("ask")} type="button">
-							{t("askOwner", changer.person)}
-						</Button>
-					) : null}
-					<Button disabled={pending} hierarchy="tertiary" onClick={() => choose("proceed")} type="button">
-						{t("proceed")}
-					</Button>
 				</div>
 			) : chosen === undefined ? null : (
 				<p className={styles.quiet}>
