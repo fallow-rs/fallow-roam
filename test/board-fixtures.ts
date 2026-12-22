@@ -1,6 +1,6 @@
 // Boards for the tests of the page and of its layout.
 
-import type { Board, BoardStatus, CrossingState, CrossingView, SessionView, Strip } from "../model/schemas.ts";
+import type { Board, BoardStatus, CrossingStateView, CrossingView, SessionView, Strip } from "../model/schemas.ts";
 
 const NAMES: Record<string, readonly [string, string | null]> = {
 	A: ["Refund partial sailings", "Mira"],
@@ -34,7 +34,7 @@ export function strip(letter: string, more: Partial<Strip> = {}): Strip {
 export function crossing(
 	changer: string,
 	consumer: string,
-	state: CrossingState = { kind: "open" },
+	state: CrossingStateView = { kind: "open" },
 	more: Partial<CrossingView> = {},
 ): CrossingView {
 	return {

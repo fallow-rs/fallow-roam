@@ -3,6 +3,7 @@
 
 import type { ContractChange } from "../fallow/contract-source.ts";
 import { type CrossingEvent, step } from "./crossing.ts";
+import { changeKey } from "./keys.ts";
 import { rootKey } from "./paths.ts";
 import type { Change, CrossingRow, Person, Root, RunStatus, SessionRow, Store } from "./schemas.ts";
 
@@ -35,6 +36,11 @@ export function letterOf(n: number): string {
 	return text;
 }
 
+/** The store with its salt: `random` when it has none yet. */
+export function salted(store: Store, random: string): Store {
+	return store.salt === "" ? { ...store, salt: random } : store;
+}
+
 /** The store with `claim` recorded, the root marked dirty, and adopting crossings of that file aligned. */
 export function claim(store: Store, claim: Claim): Store {
 	const key = rootKey(claim.machine, claim.root);
@@ -61,6 +67,7 @@ export function claim(store: Store, claim: Claim): Store {
 		if (row.consumer === claim.session && row.file === claim.file)
 			crossings[id] = { ...row, state: step(row.state, { kind: "edited", at: claim.at }) };
 	return {
+		...store,
 		sessions: { ...store.sessions, [claim.session]: session },
 		roots: { ...store.roots, [key]: { ...root, dirtySince: root.dirtySince ?? claim.at } },
 		crossings,
@@ -333,19 +340,32 @@ export function known(store: Store, info: SessionInfo): Store {
  */
 export function ensureCrossing(
 	store: Store,
-	args: { readonly changer: string; readonly consumer: SessionInfo; readonly file: string; readonly export: string },
+	args: {
+		readonly changer: string;
+		readonly consumer: SessionInfo;
+		readonly file: string;
+		/** The key of the change (`changeKey`). */
+		readonly change: string;
+	},
 	at: number,
 ): { readonly store: Store; readonly row: CrossingRow | undefined } {
-	const id = crossingId(args.changer, args.consumer.session, args.file, args.export);
-	const existing = store.crossings[id];
+	const keyOf = (file: string, exported: string) => changeKey(store.salt, args.changer, file, exported);
+	const existing = Object.values(store.crossings).find(
+		(row) =>
+			row.changer === args.changer &&
+			row.consumer === args.consumer.session &&
+			row.file === args.file &&
+			keyOf(row.changedFile, row.export) === args.change,
+	);
 	if (existing !== undefined) return { store, row: existing };
 	const here = store.roots[rootKey(args.consumer.machine, args.consumer.root)];
 	if (here === undefined || repositoryKey(here) !== repositoryOf(store, store.sessions[args.changer]?.root ?? null))
 		return { store, row: undefined };
 	const change = changesOf(store, args.changer).find(
-		(one) => breaking(one) && one.export === args.export && one.consumers.includes(args.file),
+		(one) => breaking(one) && keyOf(one.file, one.export) === args.change && one.consumers.includes(args.file),
 	);
 	if (change === undefined) return { store, row: undefined };
+	const id = crossingId(args.changer, args.consumer.session, args.file, change.export);
 	const withConsumer = known(store, args.consumer);
 	const row = rowOf(undefined, {
 		changer: args.changer,

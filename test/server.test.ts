@@ -12,7 +12,7 @@ import {
 	Workspace,
 } from "@earendil-works/pi-roam/v1";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
-import { type KindServer, kindServer, type PagePerson, within } from "@earendil-works/pi-roam/v1/testing";
+import { type KindServer, kindServer, type PagePerson, refused, within } from "@earendil-works/pi-roam/v1/testing";
 import { BoardKind } from "../contract.ts";
 import { DEFAULT_SETTINGS } from "../model/schemas.ts";
 import { commonsPlugin } from "../plugin.ts";
@@ -103,6 +103,17 @@ describe("the settings", () => {
 			});
 			await until(ref.board!, (board) => board.gate === "off", within("the board", ctx));
 		});
+	});
+
+	it("refuses a base that a command would read as a flag, on a change and on the make", async () => {
+		const commons = await k.thingIn(k.pi);
+		await k.holding(ann, k.pi, commons, async (ref, ctx) => {
+			for (const base of ["--output=/tmp/x", "-h", " --config=x", "main\n--config=x"])
+				await refused(ref.setBase!({ base }, ctx), "invalid");
+			await ref.setBase!({ base: "origin/main~1" }, ctx);
+			assert.equal((await until(ref.settings!, () => true, within("the base", ctx))).base, "origin/main~1");
+		});
+		await refused(k.thingIn(k.pi, "Other", { base: "--output=/tmp/x" }), "invalid");
 	});
 
 	it("starts with an empty board", async () => {

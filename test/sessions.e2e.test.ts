@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
-import { CHANGE_CONTRACT, changeContract, DIALOG, Scene, toolResults } from "./scene.ts";
+import { CHANGE_CONTRACT, changeContract, DIALOG, EDIT_DIALOG_OLD, Scene, toolResults } from "./scene.ts";
 
 let scene: Scene | undefined;
 
@@ -35,6 +35,32 @@ it("Private sessions stay out until switched on; then the board shows them witho
 	assert.deepEqual(strip.claim, []);
 	assert.deepEqual(strip.reach, []);
 	assert.deepEqual(strip.changed, []);
+});
+
+it("a Private change holds the edit of another session and tells it nothing of the code", async () => {
+	scene = await Scene.start({ gate: "tell", privateSessions: true });
+	const hidden = await scene.session("Secret work", [CHANGE_CONTRACT, "Done."], { private: true });
+	await scene.send(hidden);
+	await scene.said(hidden, "Done.");
+	await scene.boardWhen((now) => now.strips.some((strip) => strip.reachCount > 0), "the reach of the change");
+	const code = "return JSON.stringify(await tools.fallow__commons__board__crossings({}));";
+	const b = await scene.session("Refund dialog copy", [
+		EDIT_DIALOG_OLD,
+		callAnswer("codemode", { code }),
+		EDIT_DIALOG_OLD,
+		"Done.",
+	]);
+	await scene.send(b);
+	const [held, crossings, passed] = toolResults(await scene.said(b, "Done."));
+	assert.match(held!, /blocked: Fallow Commons: a private session changed the contract/);
+	assert.match(crossings!, /their change reaches your file/);
+	for (const text of [held!, crossings!]) assert.doesNotMatch(text, /quoteRefund|refund\.ts|Secret work/);
+	assert.doesNotMatch(passed!, /blocked/, "told one time");
+	const board = await scene.boardWhen(
+		(now) => now.crossings.some((row) => row.state.kind === "aligned"),
+		"the aligned crossing",
+	);
+	assert.doesNotMatch(JSON.stringify(board), /quoteRefund|refund\.ts|Secret work/);
 });
 
 it("a session made Private leaves the board at once, and an archived one too", async () => {

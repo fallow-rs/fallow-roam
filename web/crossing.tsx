@@ -60,7 +60,9 @@ export function CrossingDetail({ crossing }: { readonly crossing: CrossingView }
 			<div className={styles.sides}>
 				<Side letter={crossing.changer.letter} note={person} place={place} title={t("theirSide")}>
 					{hidden ? (
-						<p className={styles.quiet}>{t("hiddenContract")}</p>
+						<p className={styles.quiet}>
+							{t(crossing.changer.name === null ? "hiddenContract" : "hiddenCrossing")}
+						</p>
 					) : (
 						<Contract after={crossing.after} before={crossing.before} />
 					)}

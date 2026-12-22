@@ -6,6 +6,7 @@ import type { ContractChange } from "../fallow/contract-source.ts";
 import { boardOf, indexOf, landingOrder } from "../model/board.ts";
 import { step } from "../model/crossing.ts";
 import { briefFor, decide } from "../model/gate.ts";
+import { changeKey } from "../model/keys.ts";
 import { normalize, repoPath, rootKey } from "../model/paths.ts";
 import { DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
 import {
@@ -34,9 +35,11 @@ const CHANGE: ContractChange = {
 	reason: null,
 };
 
+/** The key of the change of session A, as the index gives it. */
+const REFUND = changeKey("", "sa", CHANGE.file, CHANGE.export);
+
 /** Session B is about to edit the refund dialog. */
 const DIALOG_CALL = {
-	session: "sb",
 	conversation: "1",
 	machine: "m1",
 	folder: ROOT,
@@ -182,15 +185,11 @@ describe("claims and runs", () => {
 
 	it("makes a crossing for the gate before the consumer claims the file", () => {
 		const consumer = { session: "sb", name: "B", private: false, person: null, machine: "m1", root: ROOT };
-		const made = ensureCrossing(
-			scene(),
-			{ changer: "sa", consumer, file: CHANGE.consumers[1]!, export: "quoteRefund" },
-			15,
-		);
+		const made = ensureCrossing(scene(), { changer: "sa", consumer, file: CHANGE.consumers[1]!, change: REFUND }, 15);
 		assert.equal(made.row?.state.kind, "open");
 		const none = ensureCrossing(
 			scene(),
-			{ changer: "sa", consumer, file: "apps/web/src/main.ts", export: "quoteRefund" },
+			{ changer: "sa", consumer, file: "apps/web/src/main.ts", change: REFUND },
 			15,
 		);
 		assert.equal(none.row, undefined, "a file outside the reach");
@@ -308,7 +307,7 @@ describe("the board", () => {
 			[null, null, null, ""],
 		);
 		assert.doesNotMatch(crossing.id, /refund/i, "the id says nothing");
-		const decision = decide(indexOf(store, DEFAULT_SETTINGS), DIALOG_CALL);
+		const decision = decide(indexOf(store, DEFAULT_SETTINGS, "sb"), DIALOG_CALL);
 		assert.equal(decision.kind, "hold");
 		if (decision.kind !== "hold") return;
 		const { entry } = decision;
@@ -331,7 +330,7 @@ describe("the board", () => {
 		const board = boardOf(store, DEFAULT_SETTINGS);
 		assert.deepEqual(board.unclear, [{ file: CHANGE.file, export: "quoteRefund", reason: "inferred_return_type" }]);
 		assert.deepEqual(board.crossings, []);
-		assert.equal(decide(indexOf(store, DEFAULT_SETTINGS), DIALOG_CALL).kind, "pass");
+		assert.equal(decide(indexOf(store, DEFAULT_SETTINGS, "sb"), DIALOG_CALL).kind, "pass");
 		const hidden = delta(claimed(EMPTY_STORE, "sa", CHANGE.file, 1, { private: true }), [unclear]);
 		assert.deepEqual(boardOf(hidden, DEFAULT_SETTINGS).unclear, []);
 	});
@@ -341,31 +340,31 @@ describe("the gate", () => {
 	const call = DIALOG_CALL;
 
 	it("holds a call on a file in another session's reach", () => {
-		const decision = decide(indexOf(scene(), { ...DEFAULT_SETTINGS, gate: "ask" }), call);
+		const decision = decide(indexOf(scene(), { ...DEFAULT_SETTINGS, gate: "ask" }, "sb"), call);
 		assert.equal(decision.kind, "hold");
 		assert.equal(decision.kind === "hold" ? decision.entry.export : "", "quoteRefund");
 	});
 
 	it("passes the changer's own call, a file outside the reach, a path outside the root, and mode off", () => {
-		const index = indexOf(scene(), DEFAULT_SETTINGS);
-		assert.equal(decide(index, { ...call, session: "sa" }).kind, "pass");
+		const index = indexOf(scene(), DEFAULT_SETTINGS, "sb");
+		assert.equal(decide(indexOf(scene(), DEFAULT_SETTINGS, "sa"), call).kind, "pass");
 		assert.equal(decide(index, { ...call, path: "apps/web/src/main.ts" }).kind, "pass");
 		assert.equal(decide(index, { ...call, folder: "/elsewhere", path: "x.ts" }).kind, "pass");
-		assert.equal(decide(indexOf(scene(), { ...DEFAULT_SETTINGS, gate: "off" }), call).kind, "pass");
+		assert.equal(decide(indexOf(scene(), { ...DEFAULT_SETTINGS, gate: "off" }, "sb"), call).kind, "pass");
 	});
 
 	it("passes every call while Fallow gives no contract delta", () => {
 		const store = ran(scene(), KEY, { kind: "status", status: { kind: "unsupported", version: "3.59.1" } }, 30, 31);
-		const index = indexOf(store, DEFAULT_SETTINGS);
+		const index = indexOf(store, DEFAULT_SETTINGS, "sb");
 		assert.deepEqual(decide(index, call), { kind: "pass", why: "unsupported" });
 	});
 
 	it("tells each conversation one time, then passes", () => {
 		const consumer = { session: "sb", name: "B", private: false, person: null, machine: "m1", root: ROOT };
-		const made = ensureCrossing(scene(), { changer: "sa", consumer, file: call.path, export: "quoteRefund" }, 15);
+		const made = ensureCrossing(scene(), { changer: "sa", consumer, file: call.path, change: REFUND }, 15);
 		const told = crossingEvent(made.store, made.row!.id, { kind: "tell" }, "1");
-		assert.deepEqual(decide(indexOf(told, DEFAULT_SETTINGS), call), { kind: "pass", why: "told" });
-		assert.equal(decide(indexOf(made.store, DEFAULT_SETTINGS), { ...call, conversation: "20" }).kind, "hold");
+		assert.deepEqual(decide(indexOf(told, DEFAULT_SETTINGS, "sb"), call), { kind: "pass", why: "told" });
+		assert.equal(decide(indexOf(made.store, DEFAULT_SETTINGS, "sb"), { ...call, conversation: "20" }).kind, "hold");
 	});
 
 	it("resolves relative and full paths against the conversation's folder", () => {
@@ -376,7 +375,7 @@ describe("the gate", () => {
 	});
 
 	it("words the brief with both sides and what to do", () => {
-		const index = indexOf(scene(), DEFAULT_SETTINGS);
+		const index = indexOf(scene(), DEFAULT_SETTINGS, "sb");
 		const decision = decide(index, call);
 		assert.equal(decision.kind, "hold");
 		if (decision.kind !== "hold") return;
@@ -388,7 +387,7 @@ describe("the gate", () => {
 
 	it("holds an edit that uses a removed export, and says that it is gone", () => {
 		const store = delta(scene(), [{ ...CHANGE, status: "removed", after: null }], 20);
-		const decision = decide(indexOf(store, DEFAULT_SETTINGS), call);
+		const decision = decide(indexOf(store, DEFAULT_SETTINGS, "sb"), call);
 		assert.equal(decision.kind, "hold");
 		if (decision.kind !== "hold") return;
 		const text = briefFor(decision.entry, decision.file, "tell");

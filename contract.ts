@@ -83,13 +83,14 @@ export const Cross = obj({
 	file: str({ max: 4096 }),
 	/** The session that changed the contract. */
 	changer: str({ max: 200 }),
-	export: str({ max: 500 }),
+	/** The key of the change, as the index gives it. */
+	change: str({ max: 200 }),
 	event: GateEvent,
 });
 export type Cross = Static<typeof Cross>;
 
-/** The crossing after a gate event: `null` when its change is gone. */
-export const Crossed = union([obj({ id: str(), state: str() }), nul()]);
+/** The state of the crossing after a gate event: `null` when its change is gone. */
+export const Crossed = union([obj({ state: str() }), nul()]);
 
 /** How a Fallow run on a machine ended, for an agent tool. */
 export const ToolRun = oneOf("ok", "no-fallow", "not-repository", "failed", "unreachable");
@@ -180,7 +181,6 @@ export const BoardKind = commonsPlugin.thing("board", {
 
 /** The crossing card: a person in the consumer session decides before the held edit runs. */
 export const CrossingInput = obj({
-	crossing: str(),
 	/** The session that changed the contract: `null` name for a Private one. */
 	changer: obj({ letter: str(), name: union([str(), nul()]), person: union([str(), nul()]) }),
 	export: str(),
@@ -214,7 +214,6 @@ export const CrossingRequest = commonsPlugin.request("crossing", {
 
 /** The question to the owner of the change, raised by the server in the owner's session. */
 export const AskInput = obj({
-	crossing: str(),
 	/** Who asks: the consumer session. */
 	consumer: obj({ letter: str(), name: str(), person: union([str(), nul()]) }),
 	file: str(),

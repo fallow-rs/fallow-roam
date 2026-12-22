@@ -3,6 +3,7 @@
 // a time), runs each command as an argument array with a bound on its output, and follows the questions it asks the
 // owners of changes. Nothing outlives the engine: its timers and follows end with it.
 
+import { randomUUID } from "node:crypto";
 import {
 	arr,
 	BACKGROUND_CONTEXT,
@@ -63,6 +64,7 @@ import { RootQueue } from "./fallow/queue.ts";
 import {
 	BRIEF_LIMIT,
 	COMMANDS,
+	isBase,
 	RUN_TIMEOUT_MS,
 	type RunResult,
 	run,
@@ -70,7 +72,9 @@ import {
 	SMALL_LIMIT,
 	SMALL_TIMEOUT_MS,
 } from "./fallow/runner.ts";
+import { messages } from "./messages.ts";
 import { boardOf, indexOf } from "./model/board.ts";
+import { repositoryId } from "./model/keys.ts";
 import { repoPath, rootKey } from "./model/paths.ts";
 import { DEFAULT_SETTINGS, EMPTY_STORE, type Root, Settings, Store } from "./model/schemas.ts";
 import {
@@ -85,6 +89,7 @@ import {
 	ran,
 	repositoryKey,
 	type SessionInfo,
+	salted,
 	started,
 } from "./model/store.ts";
 import { commonsPlugin } from "./plugin.ts";
@@ -162,12 +167,17 @@ export default defineFacet((host, self) => {
 			return {
 				settings: () => settings.value,
 				board: () => own.derive([store.value, settings.value], ([value, set]) => boardOf(value, set)),
-				index: () => own.derive([store.value, settings.value], ([value, set]) => indexOf(value, set)),
+				// Made for the caller: each session's worker gets its own.
+				index: () => {
+					const session = caller.kind === "agent" ? String(caller.session) : "";
+					return own.derive([store.value, settings.value], ([value, set]) => indexOf(value, set, session));
+				},
 				setGate: async ({ gate }, ctx) => {
 					await settings.update((current) => ({ ...current, gate }), ctx);
 					return null;
 				},
 				setBase: async ({ base }, ctx) => {
+					refuseFlag(base);
 					await settings.update((current) => ({ ...current, base }), ctx);
 					await engine.refresh({}, ctx);
 					return null;
@@ -210,6 +220,7 @@ export default defineFacet((host, self) => {
 			};
 		},
 		making: async ({ thing, input }, ctx) => {
+			if (input.base !== undefined) refuseFlag(input.base);
 			await SettingsValue.start(
 				thing,
 				{
@@ -222,6 +233,14 @@ export default defineFacet((host, self) => {
 		},
 	});
 });
+
+/** Refuses a base that git or Fallow would read as a flag. */
+function refuseFlag(base: string): void {
+	if (!isBase(base))
+		throw invalid("args", "fallow.commons: the base is not a branch or ref", {
+			message: messages.message("baseRefused"),
+		});
+}
 
 /** The most changed files whose consumers one run completes with a brief of their own. */
 const SCOPED_MAX = 8;
@@ -373,7 +392,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 						key in current.roots
 							? current
 							: {
-									...current,
+									...salted(current, randomUUID()),
 									roots: { ...current.roots, [key]: newRoot(machine, found.root, found.repository) },
 								},
 					ctx,
@@ -614,7 +633,10 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				return {
 					machine: where.machine,
 					root: found.root,
-					repository: repositoryKey({ machine: where.machine, repository: found.repository }),
+					repository: repositoryId(
+						store.value.value.salt,
+						repositoryKey({ machine: where.machine, repository: found.repository }),
+					),
 				};
 			},
 			claim: async ({ session, report }, ctx) => {
@@ -654,7 +676,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				vias.set(key, session);
 				await store.update(
 					(current) =>
-						claim(current, {
+						claim(salted(current, randomUUID()), {
 							session,
 							name: report.name,
 							private: report.private,
@@ -688,7 +710,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				await store.update((current) => {
 					const made = ensureCrossing(
 						current,
-						{ changer: cross.changer, consumer: info, file: cross.file, export: cross.export },
+						{ changer: cross.changer, consumer: info, file: cross.file, change: cross.change },
 						at,
 					);
 					found = made.row?.id;
@@ -725,7 +747,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					);
 				else await ask(crossing, session, conversation, event.by, at, ctx);
 				const state = store.value.value.crossings[crossing]?.state.kind;
-				return state === undefined ? null : { id: crossing, state };
+				return state === undefined ? null : { state };
 			},
 			refresh: async () => {
 				for (const key of Object.keys(store.value.value.roots)) askRun(key);
@@ -852,7 +874,6 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				{
 					workspace: row.changer as WorkspaceId,
 					input: {
-						crossing,
 						consumer: {
 							letter: consumer?.letter ?? "?",
 							name: hidden ? "a private session" : (consumer?.name ?? "a session"),

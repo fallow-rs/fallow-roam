@@ -105,7 +105,7 @@ async function start(
 
 const pane = <CommonsPaneView conversation={"main" as never} route={undefined as never} session={session} />;
 
-const HELD = { kind: "held", conversation: "main", request: "r1" } as const;
+const HELD = { kind: "held" } as const;
 
 const crossed = boardWith({
 	strips: [
@@ -156,7 +156,7 @@ for (const [size, viewport] of [
 			board.set(
 				boardWith({
 					strips: [strip("A", { bay: "clear", order: 1 }), strip("B", { bay: "clear", order: 2 })],
-					crossings: [crossing("A", "B", { kind: "aligned", by: "agent", at: 1 })],
+					crossings: [crossing("A", "B", { kind: "aligned" })],
 				}),
 			);
 			await page.screen.findByText("Lands 1st");
@@ -213,6 +213,32 @@ describe("the board", () => {
 		page.screen.getByText("This contract is of a Private session.");
 		await page.user.click(page.screen.getByRole("button", { name: /A private session/ }));
 		page.screen.getByText("The paths of a Private session are not shown.");
+	});
+
+	it("shows a crossing with a Private consumer with no export, no path and no package", async () => {
+		const hidden = { session: "session-b", letter: "B", name: null, person: null };
+		const { page } = await start(pane, {
+			board: boardWith({
+				strips: [strip("A", { bay: "crossing" }), strip("B", { who: hidden, bay: "crossing", claimCount: 1 })],
+				crossings: [
+					crossing("A", "B", HELD, {
+						consumer: hidden,
+						file: null,
+						export: "",
+						changedFile: null,
+						line: null,
+						before: null,
+						after: null,
+						others: [],
+						othersCount: 0,
+					}),
+				],
+			}),
+		});
+		await page.screen.findByText("A crossing of A and B");
+		page.screen.getByText("Not shown: the other session is Private.");
+		page.screen.getByText("A file of a Private session");
+		page.screen.getByRole("img", { name: "The paths of a Private session are not shown." });
 	});
 
 	it("says that a removed export is gone", async () => {
@@ -361,7 +387,6 @@ function form<I, A>(input: I, more: Partial<RequestFormProps<I, A>> = {}): Reque
 
 describe("the crossing card", () => {
 	const input: CrossingInput = {
-		crossing: "c1",
 		changer: { letter: "A", name: "Refund partial sailings", person: "Mira" },
 		export: "quoteRefund",
 		changedFile: "packages/payments/src/refund.ts",
@@ -428,7 +453,6 @@ describe("the crossing card", () => {
 it("the question card gives the owner two answers", async () => {
 	const answers: Reply[] = [];
 	const input: AskInput = {
-		crossing: "c1",
 		consumer: { letter: "B", name: "Cancel flow on mobile web", person: "Jonas" },
 		file: DIALOG,
 		export: "quoteRefund",

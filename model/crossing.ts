@@ -63,6 +63,6 @@ export function unsettled(state: CrossingState): boolean {
 }
 
 /** Whether the gate holds a call for a crossing in this state: only before anyone decided. */
-export function holdable(state: CrossingState): boolean {
-	return state.kind === "open" || state.kind === "held";
+export function holdable(state: CrossingState["kind"]): boolean {
+	return state === "open" || state === "held";
 }

@@ -48,10 +48,10 @@ import {
 	type Report,
 	Rules,
 } from "./contract.ts";
-import { briefFor, decide, type IndexEntry } from "./model/gate.ts";
+import { briefFor, decide, type IndexEntry, sessionName } from "./model/gate.ts";
 import { rootOf } from "./model/paths.ts";
+import { CODE_MAX, DATA_NOTE, oneLine, PATH_MAX, quotable } from "./model/quote.ts";
 import { type GateIndex, type Person, TOOL_NAMES, type ToolName } from "./model/schemas.ts";
-import { crossingId } from "./model/store.ts";
 import { commonsPlugin } from "./plugin.ts";
 
 /** The built-in tools that change a file, with its path in `path`. */
@@ -207,7 +207,7 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined
 
 /** What was told: the contract is part of it, so a contract that changes again is told again. */
 function toldKey(conversation: string, entry: IndexEntry, file: string): string {
-	return [conversation, entry.changer.session, file, entry.export, entry.before, entry.after].join("|");
+	return [conversation, entry.key, file, entry.before, entry.after].join("|");
 }
 
 /** The gate before `edit` and `write`. */
@@ -247,7 +247,7 @@ async function decideCall(env: Env, call: GateCall, api: GateApi, context: Conte
 	if (place === undefined) return undefined;
 	if (index.changes.length === 0) return undefined;
 	const roots = await rootsFor(env, index, place, context);
-	const decision = decide({ ...index, roots }, { session: env.session, conversation, ...place, path });
+	const decision = decide({ ...index, roots }, { conversation, ...place, path });
 	if (decision.kind === "pass") return undefined;
 	if (env.told.has(toldKey(conversation, decision.entry, decision.file))) return undefined;
 	const hold: Hold = { file: decision.file, root: decision.root, machine: place.machine, entry: decision.entry };
@@ -262,7 +262,6 @@ async function decideCall(env: Env, call: GateCall, api: GateApi, context: Conte
 		CrossingRequest,
 		{
 			input: {
-				crossing: decision.crossing?.id ?? "",
 				changer: {
 					letter: decision.entry.changer.letter,
 					name: decision.entry.changer.name,
@@ -322,8 +321,9 @@ async function waitForOwner(
 		await report(env, hold, conversation, ask, context);
 		return { sleep: { until: Math.min(api.now() + ASK_POLL_MS, deadline) } };
 	}
-	const id = crossingId(hold.entry.changer.session, env.session, hold.file, hold.entry.export);
-	const state = workOf(env.held)?.index.value.crossings.find((one) => one.id === id)?.state.kind;
+	const state = workOf(env.held)?.index.value.crossings.find(
+		(one) => one.role === "consumer" && one.change === hold.entry.key && one.file === hold.file,
+	)?.state;
 	const waiting = state === "asked" || state === "held";
 	if (waiting && api.now() < until) {
 		// Still held: the server does not know the answer yet. It asks the owner once; a repeat does nothing.
@@ -354,7 +354,7 @@ async function report(env: Env, hold: Hold, conversation: string, event: GateEve
 		root: hold.root,
 		file: hold.file,
 		changer: hold.entry.changer.session,
-		export: hold.entry.export,
+		change: hold.entry.key,
 		event,
 	};
 	try {
@@ -466,6 +466,24 @@ const CrossingRow = obj({
 });
 const CrossingsAnswer = obj({ note: str(), crossings: arr(CrossingRow) });
 
+/** A signature of another session for an agent. */
+const codeOf = (text: string | null): string | null => (text === null ? null : oneLine(text, CODE_MAX));
+
+/** Fallow's brief for an agent. It is of the whole work tree, so it can hold code of another session. */
+const quotedBrief = (brief: Brief): Brief => ({
+	...brief,
+	message: brief.message === "" && brief.changes.length + brief.decisions.length > 0 ? DATA_NOTE : brief.message,
+	decisions: brief.decisions.map((text) => oneLine(text, CODE_MAX)),
+	changes: brief.changes.map((change) => ({
+		...change,
+		file: oneLine(change.file, PATH_MAX),
+		export: quotable(change.export),
+		before: codeOf(change.before),
+		after: codeOf(change.after),
+		consumers: change.consumers.map((file) => oneLine(file, PATH_MAX)),
+	})),
+});
+
 const UNSUPPORTED_NOTE =
 	"Fallow on this machine gives no contract delta, so Fallow Commons can't tell a contract change from a body edit. " +
 	"It needs a newer Fallow.";
@@ -482,20 +500,18 @@ function reachTool(env: Env) {
 			const work = workOf(env.held);
 			if (work === undefined) return answered({ note: "Fallow Commons is not available here now.", changes: [] });
 			const index = work.index.value;
-			const changes = index.changes
-				.filter((change) => change.changer.session === env.session)
-				.map((change) => ({
-					export: change.export,
-					file: change.changedFile,
-					before: change.before,
-					after: change.after,
-					consumers: [...change.consumers],
-				}));
+			const changes = index.own.map((change) => ({
+				export: quotable(change.export),
+				file: oneLine(change.file, PATH_MAX),
+				before: codeOf(change.before),
+				after: codeOf(change.after),
+				consumers: change.consumers.map((file) => oneLine(file, PATH_MAX)),
+			}));
 			const note = !index.supported
 				? UNSUPPORTED_NOTE
 				: changes.length === 0
 					? "Your session changed no export that other code uses."
-					: "";
+					: DATA_NOTE;
 			return answered({ note, changes });
 		},
 	});
@@ -512,23 +528,17 @@ function crossingsTool(env: Env) {
 		execute: async () => {
 			const work = workOf(env.held);
 			if (work === undefined) return answered({ note: "Fallow Commons is not available here now.", crossings: [] });
-			const board = work.board.value;
-			const rows = board.crossings
-				.filter((row) => row.changer.session === env.session || row.consumer.session === env.session)
-				.map((row) => {
-					const mine = row.changer.session === env.session;
-					const other = mine ? row.consumer : row.changer;
-					return {
-						export: row.export,
-						file: row.file,
-						role: mine ? "your change reaches their file" : "their change reaches your file",
-						other: other.name === null ? "a private session" : `session ${other.letter} "${other.name}"`,
-						state: row.state.kind,
-						before: row.before,
-						after: row.after,
-					};
-				});
-			const note = !work.index.value.supported ? UNSUPPORTED_NOTE : rows.length === 0 ? "No crossings." : "";
+			const index = work.index.value;
+			const rows = index.crossings.map((row) => ({
+				export: quotable(row.export),
+				file: row.file === null ? null : oneLine(row.file, PATH_MAX),
+				role: row.role === "changer" ? "your change reaches their file" : "their change reaches your file",
+				other: sessionName(row.other),
+				state: row.state,
+				before: codeOf(row.before),
+				after: codeOf(row.after),
+			}));
+			const note = !index.supported ? UNSUPPORTED_NOTE : rows.length === 0 ? "No crossings." : DATA_NOTE;
 			return answered({ note, crossings: rows });
 		},
 	});
@@ -578,7 +588,7 @@ function briefTool(env: Env) {
 					contracts: "none" as const,
 					changes: [],
 				});
-			return answered(await chord((ctx) => work.brief(place, ctx), context));
+			return answered(quotedBrief(await chord((ctx) => work.brief(place, ctx), context)));
 		},
 	});
 }

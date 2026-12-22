@@ -37,6 +37,7 @@ export const messages = commonsPlugin.messages({
 		toolRules: "Rules: the project rules for files before an edit",
 		toolBrief: "Brief: Fallow's review brief of the working tree",
 		save: "Save",
+		baseRefused: "A branch or ref cannot start with a dash or a space.",
 		// The board.
 		boardTitle: "Commons",
 		summary: (sessions: number, open: number, aligned: number) =>
@@ -93,6 +94,7 @@ export const messages = commonsPlugin.messages({
 		consumerSide: "The consumer",
 		removed: "The export is gone.",
 		hiddenContract: "This contract is of a Private session.",
+		hiddenCrossing: "Not shown: the other session is Private.",
 		hiddenFile: "A file of a Private session",
 		alsoReaches: "Also in the reach:",
 		andMore: (count: number) => `and ${count} more`,

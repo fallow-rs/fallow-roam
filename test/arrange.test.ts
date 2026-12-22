@@ -65,7 +65,7 @@ describe("baysOf", () => {
 		const { clear, aligned, open } = baysOf(
 			boardWith({
 				strips: [strip("A", { bay: "clear", order: 2 }), strip("B", { bay: "clear", order: 1 })],
-				crossings: [crossing("B", "A", { kind: "aligned", by: "agent", at: 1 })],
+				crossings: [crossing("B", "A", { kind: "aligned" })],
 			}),
 		);
 		assert.deepEqual(

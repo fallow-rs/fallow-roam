@@ -144,10 +144,12 @@ export const Store = obj({
 	crossings: map(CrossingRow),
 	/** The number of letters given so far. */
 	letters: int({ min: 0 }),
+	/** Random, given at the first write: the keys that workers get depend on it. It never leaves the server. */
+	salt: str(),
 });
 export type Store = Static<typeof Store>;
 
-export const EMPTY_STORE: Store = { sessions: {}, roots: {}, crossings: {}, letters: 0 };
+export const EMPTY_STORE: Store = { sessions: {}, roots: {}, crossings: {}, letters: 0, salt: "" };
 
 // What people read: the board.
 
@@ -183,7 +185,25 @@ export const Strip = obj({
 });
 export type Strip = Static<typeof Strip>;
 
+/** The state of a crossing as people read it: no request, no conversation, and no person of a Private session. */
+export const CrossingStateView = union([
+	obj({ kind: lit("open") }),
+	obj({ kind: lit("held") }),
+	/** `person`: who was asked; empty when nobody may read the name, or none is known. */
+	obj({ kind: lit("asked"), person: str() }),
+	obj({ kind: lit("adopting") }),
+	obj({ kind: lit("aligned") }),
+	obj({ kind: lit("proceeded") }),
+]);
+export type CrossingStateView = Static<typeof CrossingStateView>;
+
+/**
+ * A crossing on the board. With a Private changer it has no export and no contract. With a Private consumer it has no
+ * export, no contract and no path at all: the reach of the change is on the board, so each of them helps to find the
+ * file of the consumer.
+ */
 export const CrossingView = obj({
+	/** Its place among the crossings of the same two sessions. It holds no path, also not as a hash. */
 	id: str(),
 	changer: SessionView,
 	consumer: SessionView,
@@ -195,7 +215,7 @@ export const CrossingView = obj({
 	after: union([str(), nul()]),
 	others: arr(str()),
 	othersCount: int({ min: 0 }),
-	state: CrossingState,
+	state: CrossingStateView,
 	since: num(),
 	stale: bool(),
 });
@@ -225,29 +245,49 @@ export const Board = obj({
 });
 export type Board = Static<typeof Board>;
 
-// What the agents' gate reads: the index. A lookup is one pass over the changes of the call's repository.
+// What the worker of one session reads: the index, made for that session. A lookup is one pass over the changes of the
+// call's repository.
 
-/** One breaking change: another session's edit of a file in `consumers` crosses it. */
+/** One breaking change of another session: an edit of a file in `consumers` crosses it. */
 export const IndexChange = obj({
+	/** Names the change to the server (`changeKey`). */
+	key: str(),
 	repository: str(),
 	changer: SessionView,
+	/** Empty for a Private changer (its `name` is `null`), as are the next four `null`. */
 	export: str(),
 	changedFile: union([str(), nul()]),
 	before: union([str(), nul()]),
-	/** `null`: the export is gone, or the session is Private (its `name` is `null`). */
+	/** `null`: the export is gone, or the changer is Private. */
 	after: union([str(), nul()]),
 	line: union([int(), nul()]),
+	/** The consumer files; for a Private changer their keys (`fileKey`). */
 	consumers: arr(str()),
 });
 export type IndexChange = Static<typeof IndexChange>;
 
-export const IndexCrossing = obj({
-	id: str(),
-	changer: str(),
-	consumer: str(),
-	file: str(),
+/** One breaking change of the session itself, for its `reach` tool. */
+export const OwnChange = obj({
 	export: str(),
-	state: CrossingState,
+	file: str(),
+	before: union([str(), nul()]),
+	after: union([str(), nul()]),
+	consumers: arr(str()),
+});
+
+/** One crossing of the session itself. A Private other side has no name, and the crossing then has none of its values. */
+export const IndexCrossing = obj({
+	role: oneOf("consumer", "changer"),
+	/** The key of the change. */
+	change: str(),
+	other: SessionView,
+	/** The consumer file; `null` when it is of a Private other session. */
+	file: union([str(), nul()]),
+	export: str(),
+	before: union([str(), nul()]),
+	after: union([str(), nul()]),
+	state: oneOf("open", "held", "asked", "adopting", "aligned", "proceeded"),
+	/** The conversations of the session that the gate told already. */
 	told: arr(str()),
 });
 export type IndexCrossing = Static<typeof IndexCrossing>;
@@ -256,7 +296,9 @@ export const GateIndex = obj({
 	mode: GateMode,
 	/** Whether Fallow gives a contract delta here; without one the gate passes every call. */
 	supported: bool(),
+	/** The work trees of public sessions and of the session itself. */
 	roots: arr(obj({ machine: str(), root: str(), repository: str() })),
+	own: arr(OwnChange),
 	changes: arr(IndexChange),
 	crossings: arr(IndexCrossing),
 });

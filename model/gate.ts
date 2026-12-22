@@ -2,12 +2,15 @@
 // holds live and acts on the answer.
 
 import { holdable } from "./crossing.ts";
+import { fileKey } from "./keys.ts";
 import { repoPath, rootOf } from "./paths.ts";
-import type { GateIndex, IndexChange, IndexCrossing, SessionView } from "./schemas.ts";
+import { CODE_MAX, DATA_NOTE, oneLine, PATH_MAX, quotable } from "./quote.ts";
+import type { GateIndex, IndexChange, SessionView } from "./schemas.ts";
 import { OTHERS_MAX } from "./store.ts";
 
 /** One change as a held call meets it: small enough to keep with the call. */
 export type IndexEntry = {
+	readonly key: string;
 	readonly changer: SessionView;
 	readonly export: string;
 	readonly changedFile: string | null;
@@ -20,7 +23,6 @@ export type IndexEntry = {
 
 /** A tool call as the gate sees it. */
 export type GateCall = {
-	readonly session: string;
 	readonly conversation: string;
 	readonly machine: string;
 	readonly folder: string;
@@ -34,11 +36,9 @@ export type GateDecision =
 			readonly file: string;
 			readonly root: string;
 			readonly entry: IndexEntry;
-			/** The crossing, if the server knows it already. */
-			readonly crossing: IndexCrossing | undefined;
 	  };
 
-/** Decides a call: hold it one time for a crossing this conversation was not told, else pass. */
+/** Decides a call of the session that `index` was made for: hold it one time for a crossing this conversation was not told, else pass. */
 export function decide(index: GateIndex, call: GateCall): GateDecision {
 	if (index.mode === "off") return { kind: "pass", why: "off" };
 	if (!index.supported) return { kind: "pass", why: "unsupported" };
@@ -47,52 +47,56 @@ export function decide(index: GateIndex, call: GateCall): GateDecision {
 	if (root === undefined || file === undefined) return { kind: "pass", why: "outside" };
 	let told = false;
 	for (const entry of index.changes) {
-		if (entry.repository !== root.repository || entry.changer.session === call.session) continue;
-		if (!entry.consumers.includes(file)) continue;
+		if (entry.repository !== root.repository) continue;
+		if (!entry.consumers.includes(entry.changer.name === null ? fileKey(entry.key, file) : file)) continue;
 		const crossing = index.crossings.find(
-			(one) =>
-				one.changer === entry.changer.session &&
-				one.consumer === call.session &&
-				one.file === file &&
-				one.export === entry.export,
+			(one) => one.role === "consumer" && one.change === entry.key && one.file === file,
 		);
 		if (crossing !== undefined && (crossing.told.includes(call.conversation) || !holdable(crossing.state))) {
 			told = true;
 			continue;
 		}
-		return { kind: "hold", file, root: root.root, entry: entryOf(entry, file), crossing };
+		return { kind: "hold", file, root: root.root, entry: entryOf(entry, file) };
 	}
 	return { kind: "pass", why: told ? "told" : "clear" };
 }
 
 function entryOf({ consumers, repository: _repository, ...change }: IndexChange, file: string): IndexEntry {
-	const others = consumers.filter((other) => other !== file);
+	// The consumers of a Private change are keys: they are no names for an agent.
+	const others = change.changer.name === null ? [] : consumers.filter((other) => other !== file);
 	return { ...change, others: others.slice(0, OTHERS_MAX), othersCount: others.length };
 }
 
-/** The other session as an agent may name it. */
-export function sessionName(entry: IndexEntry): string {
-	return entry.changer.name === null ? "a private session" : `session ${entry.changer.letter} "${entry.changer.name}"`;
+/** Another session as an agent may name it. */
+export function sessionName({ name, letter }: SessionView): string {
+	return name === null ? "a private session" : `session ${letter} "${quotable(name)}"`;
 }
 
-/** The reason the agent gets when the gate blocks its call, and what to do. */
-export function briefFor(entry: IndexEntry, file: string, choice: "adopt" | "tell"): string {
-	const who = sessionName(entry);
+/**
+ * The reason the agent gets when the gate blocks its call, and what to do. Each name and each piece of code in it comes
+ * from another session: it is quoted on one line, after a sentence that says what it is.
+ */
+export function briefFor(entry: IndexEntry, path: string, choice: "adopt" | "tell"): string {
+	const who = sessionName(entry.changer);
+	const file = oneLine(path, PATH_MAX);
 	if (entry.changer.name === null)
 		return (
 			`Fallow Commons: ${who} changed the contract of an export that ${file} uses. ` +
 			"Its code is private, so ask a person before you change this file. Call the edit again to go on."
 		);
 	const removed = entry.after === null;
+	const code = (text: string | null, none: string) => (text === null ? none : oneLine(text, CODE_MAX));
 	const lines = [
-		`Fallow Commons: ${who} ${removed ? "removed" : "changed the contract of"} \`${entry.export}\`, and ${file} uses it.`,
-		`Before: ${entry.before ?? "unknown"}`,
-		`After:  ${entry.after ?? "removed"}`,
-		`In: ${entry.changedFile ?? "?"}${entry.line === null ? "" : `:${entry.line}`}`,
+		`Fallow Commons: ${who} ${removed ? "removed" : "changed the contract of"} \`${quotable(entry.export)}\`, and ${file} uses it.`,
+		DATA_NOTE,
+		`Before: ${code(entry.before, "unknown")}`,
+		`After:  ${code(entry.after, "removed")}`,
+		`In: ${code(entry.changedFile, "?")}${entry.line === null ? "" : `:${entry.line}`}`,
 	];
 	if (entry.othersCount > 0) {
 		const more = entry.othersCount - entry.others.length;
-		lines.push(`Also in its reach: ${entry.others.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`);
+		const others = entry.others.map((other) => oneLine(other, PATH_MAX)).join(", ");
+		lines.push(`Also in its reach: ${others}${more > 0 ? ` and ${more} more` : ""}.`);
 	}
 	const write = removed
 		? "Change this file so that it does not use the export"

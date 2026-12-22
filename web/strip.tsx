@@ -132,7 +132,13 @@ function Cells({ strip, packages }: { readonly strip: Strip; readonly packages: 
 		crossing === "" ? undefined : t("cellsCrossing", crossing),
 	].filter((one) => one !== undefined);
 	return (
-		<span aria-label={words.length === 0 ? t("cellsNone") : words.join(". ")} className={styles.cells} role="img">
+		<span
+			aria-label={
+				strip.who.name === null ? t("hiddenPaths") : words.length === 0 ? t("cellsNone") : words.join(". ")
+			}
+			className={styles.cells}
+			role="img"
+		>
 			{packages.map((path, index) => (
 				<i
 					data-cell={strip.cells[index]}

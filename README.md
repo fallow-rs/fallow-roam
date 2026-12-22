@@ -37,7 +37,7 @@ Add a Commons to a project to start. The sessions of that project are then in it
 - **The gate is advice. It is not a security boundary.** It sees the `edit` and `write` tools only. An agent can still change a file through the shell.
 - **The gate fails open.** If it has an error, or has no answer after 800 ms, the edit goes on. It tells one time about each crossing, and then lets the edit pass.
 - **The reach comes from the syntax of the code. It is not a proof.** When Fallow cannot compare a contract, for example because a return type is inferred, the board lists the export under "Fallow cannot tell". Such an export never holds an edit.
-- **Private sessions stay out** until an Editor switches them on. Then the board shows them without names, paths or contracts.
+- **Private sessions stay out** until an Editor switches them on. Then the board shows them without names, paths or contracts. A crossing with a Private session shows only that it exists.
 - **A deleted file does not hold an edit.** Fallow gives no consumers for the exports of a deleted file.
 - **Folders that Fallow leaves out have no reach.** By default these are `build`, `dist` and `coverage`.
 - The plugin writes nothing to your repository. Fallow keeps its cache in `.fallow`. Add this folder to `.gitignore`.
