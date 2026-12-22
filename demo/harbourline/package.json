@@ -2,5 +2,8 @@
 	"name": "harbourline",
 	"private": true,
 	"description": "A fictional ferry booking monorepo for the Fallow Commons demo.",
-	"workspaces": ["apps/*", "packages/*"]
+	"workspaces": [
+		"apps/*",
+		"packages/*"
+	]
 }
