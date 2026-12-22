@@ -1,0 +1,587 @@
+/*
+ * The strip board, the chip's pane and the two request cards. Elanor's tokens only. A session has a letter, a colour and
+ * a pattern: the letter alone is enough to read the board. The pane is the query container, so the board follows the
+ * width of its pane and not of the window.
+ */
+
+.board,
+.card {
+	--hair: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	--cell: var(--semantic-dimension-size-small);
+	container-type: inline-size;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.board {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-inline-size: 0;
+	padding: var(--semantic-dimension-space-padding-x-large);
+	padding-block-end: calc(
+		var(--semantic-dimension-space-padding-x-large) +
+		var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))
+	);
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.board [hidden],
+.card [hidden] {
+	display: none;
+}
+
+.placeholder {
+	display: block;
+	block-size: var(--semantic-dimension-size-x-large);
+}
+
+:is(.strip, .mark)[data-mark="0"] {
+	--mark: var(--semantic-color-background-fill-data-viz-700);
+	--pattern: repeating-linear-gradient(
+		45deg,
+		color-mix(in srgb, var(--mark) 45%, transparent) 0 2px,
+		transparent 2px 6px
+	);
+}
+
+:is(.strip, .mark)[data-mark="1"] {
+	--mark: var(--semantic-color-background-fill-data-viz-200);
+	--pattern: radial-gradient(color-mix(in srgb, var(--mark) 70%, transparent) 1.1px, transparent 1.4px) 0 0 / 5px 5px;
+}
+
+:is(.strip, .mark)[data-mark="2"] {
+	--mark: var(--semantic-color-background-fill-data-viz-100);
+	--pattern: repeating-linear-gradient(
+		0deg,
+		color-mix(in srgb, var(--mark) 50%, transparent) 0 2px,
+		transparent 2px 5px
+	);
+}
+
+:is(.strip, .mark)[data-mark="3"] {
+	--mark: var(--semantic-color-background-fill-data-viz-500);
+	--pattern: repeating-linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--mark) 50%, transparent) 0 2px,
+		transparent 2px 5px
+	);
+}
+
+/* The head. */
+
+.head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small) var(--semantic-dimension-space-gap-small);
+}
+
+.title {
+	margin: 0;
+	font: var(--semantic-typography-ui-primary);
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+}
+
+.muted,
+.fresh {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.headEnd {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin-inline-start: auto;
+}
+
+.fresh {
+	font-variant-numeric: tabular-nums;
+}
+
+.quiet,
+.footnote {
+	max-inline-size: 64ch;
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	overflow-wrap: anywhere;
+}
+
+.problem {
+	display: flex;
+	flex-direction: column;
+	align-items: start;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* The bays. */
+
+.columns {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin-block-end: calc(-1 * var(--semantic-dimension-space-gap-small));
+	padding-inline-end: calc(var(--semantic-dimension-space-padding-medium) + 1px);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-family: var(--semantic-font-family-code);
+	font-size: 0.8em;
+}
+
+.columns span {
+	inline-size: var(--cell);
+	text-align: center;
+}
+
+.bay {
+	padding-block-start: var(--semantic-dimension-space-padding-medium);
+	border-block-start: var(--semantic-dimension-border-width-medium) solid var(--semantic-color-text-primary);
+}
+
+.bay[data-tone="warn"] {
+	border-block-start-color: var(--semantic-color-border-warning);
+}
+
+.bayTitle {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-small);
+	margin: 0 0 var(--semantic-dimension-space-gap-small);
+	font: var(--semantic-typography-ui-tertiary);
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+	letter-spacing: 0.07em;
+	text-transform: uppercase;
+}
+
+.bayTitle small {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+.strips,
+.group {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.group {
+	padding-inline-start: var(--semantic-dimension-space-padding-medium);
+	border-inline-start: var(--semantic-dimension-border-width-large) solid var(--semantic-color-border-warning);
+}
+
+/* A strip. */
+
+.strip {
+	border: var(--hair);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-surface);
+}
+
+.strip[data-current] {
+	border-color: var(--semantic-color-border-primary);
+}
+
+.stripHead,
+.crossingLine,
+.unclearHead {
+	inline-size: 100%;
+	margin: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+.stripHead:hover,
+.crossingLine:hover,
+.unclearHead:hover {
+	background: var(--semantic-color-background-fill-ghost-hover);
+}
+
+.stripHead:focus-visible,
+.crossingLine:focus-visible,
+.unclearHead:focus-visible,
+.link:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: var(--semantic-dimension-border-width-medium);
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+.stripHead {
+	display: grid;
+	grid-template-columns: var(--semantic-dimension-size-medium) minmax(0, 1fr) auto auto;
+	align-items: center;
+	gap: 0 var(--semantic-dimension-space-gap-small);
+	min-block-size: var(--semantic-dimension-size-x-large);
+	padding: 0;
+	padding-inline-end: var(--semantic-dimension-space-padding-medium);
+}
+
+.tab {
+	display: grid;
+	place-items: center;
+	align-self: stretch;
+	border-inline-end: var(--semantic-dimension-border-width-medium) solid var(--mark);
+	background: var(--pattern);
+	font-family: var(--semantic-font-family-code);
+}
+
+.tab b {
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-surface);
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+}
+
+.main {
+	display: flex;
+	flex-direction: column;
+	min-inline-size: 0;
+	padding-block: var(--semantic-dimension-space-padding-small);
+}
+
+.stripName {
+	overflow: hidden;
+	font-weight: var(--semantic-font-weight-ui-selected);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.person {
+	overflow: hidden;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.doing {
+	font: var(--semantic-typography-ui-tertiary);
+	overflow-wrap: anywhere;
+}
+
+.doing[data-tone],
+.state[data-tone] {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.doing[data-tone="warn"],
+.state[data-tone="warn"] {
+	color: var(--semantic-color-text-warning);
+}
+
+.doing[data-tone="ok"],
+.state[data-tone="ok"] {
+	color: var(--semantic-color-text-positive);
+}
+
+.counts {
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-family: var(--semantic-font-family-code);
+	white-space: nowrap;
+}
+
+.counts b {
+	color: var(--semantic-color-text-primary);
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+	font-variant-numeric: tabular-nums;
+}
+
+.cells {
+	display: flex;
+	justify-content: flex-end;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.cells i {
+	box-sizing: border-box;
+	inline-size: var(--cell);
+	block-size: var(--semantic-dimension-size-x-small);
+	border: var(--hair);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-canvas);
+}
+
+.cells i[data-cell="claim"] {
+	border: var(--semantic-dimension-border-width-medium) solid var(--mark);
+	background: color-mix(in srgb, var(--mark) 30%, var(--semantic-color-background-surface));
+}
+
+.cells i[data-cell="reach"] {
+	border: var(--semantic-dimension-border-width-medium) dashed var(--mark);
+}
+
+.cells i[data-crossing] {
+	outline: var(--semantic-dimension-border-width-medium) solid var(--semantic-color-border-warning);
+	outline-offset: 1px;
+}
+
+.stripDetail {
+	display: flex;
+	flex-direction: column;
+	align-items: start;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-medium);
+	padding-inline-start: calc(var(--semantic-dimension-size-medium) + var(--semantic-dimension-space-gap-small));
+	border-block-start: var(--hair);
+}
+
+.pathsTitle {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.paths {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.paths li {
+	padding-block: var(--semantic-dimension-space-padding-xxx-small);
+}
+
+.path,
+.name {
+	font: var(--semantic-typography-code-secondary);
+	overflow-wrap: anywhere;
+}
+
+.link {
+	color: var(--semantic-color-text-link);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+/* A crossing. */
+
+.crossingLine,
+.unclearHead {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-block-size: var(--semantic-dimension-size-medium);
+	padding: var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+.unclearHead {
+	grid-template-columns: minmax(0, 1fr) auto;
+	padding-inline: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.cross {
+	color: var(--semantic-color-text-warning);
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+}
+
+.crossingText {
+	overflow-wrap: anywhere;
+}
+
+.crossing {
+	container-type: inline-size;
+	padding: var(--semantic-dimension-space-padding-large);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-warning);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-surface);
+}
+
+.crossing[data-commons-crossing="aligned"] {
+	border-color: var(--semantic-color-border-positive);
+}
+
+.alignedName {
+	margin: 0 0 var(--semantic-dimension-space-gap-small);
+	font: inherit;
+}
+
+.sidesBox,
+.card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.sides {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.side {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.sideHead {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small) var(--semantic-dimension-space-gap-small);
+}
+
+.sideTitle {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.mark {
+	display: inline-grid;
+	flex: none;
+	place-items: center;
+	box-sizing: border-box;
+	min-inline-size: var(--semantic-dimension-size-inline-element);
+	block-size: var(--semantic-dimension-size-inline-element);
+	border: var(--semantic-dimension-border-width-medium) solid var(--mark);
+	border-radius: var(--semantic-dimension-radius-small);
+	font: var(--semantic-typography-ui-tertiary);
+	font-family: var(--semantic-font-family-code);
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+}
+
+.code {
+	margin: 0;
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium);
+	border: var(--hair);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-canvas);
+	font: var(--semantic-typography-code-secondary);
+	overflow-wrap: anywhere;
+	tab-size: 2;
+	white-space: pre-wrap;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.problem > :first-child,
+.problem > .code {
+	inline-size: 100%;
+	box-sizing: border-box;
+}
+
+.line {
+	display: block;
+	min-block-size: 1lh;
+	text-decoration: none;
+}
+
+.line[data-sign] {
+	padding-inline-start: 2ch;
+	text-indent: -2ch;
+}
+
+.line[data-sign="-"] {
+	color: var(--semantic-color-text-negative);
+}
+
+.line[data-sign="+"] {
+	color: var(--semantic-color-text-positive);
+}
+
+.line[data-sign="-"]::before {
+	content: "- ";
+}
+
+.line[data-sign="+"]::before {
+	content: "+ ";
+}
+
+.gone {
+	margin: 0;
+	color: var(--semantic-color-text-warning);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.place {
+	color: var(--semantic-color-text-secondary);
+}
+
+.state {
+	margin: 0;
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+/* The request cards. */
+
+.cardLine {
+	margin: 0;
+	max-inline-size: 64ch;
+	overflow-wrap: anywhere;
+}
+
+.actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+@container (width >= 32rem) {
+	.sides {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	}
+}
+
+/* A narrow pane or a phone: the counts and the cells go below the name. */
+@container (width < 30rem) {
+	.stripHead {
+		grid-template-rows: auto auto;
+		grid-template-columns: var(--semantic-dimension-size-medium) minmax(0, 1fr) auto;
+	}
+
+	.tab {
+		grid-row: 1 / span 2;
+	}
+
+	.main {
+		grid-column: 2 / span 2;
+		padding-block-end: var(--semantic-dimension-space-padding-xx-small);
+	}
+
+	.counts,
+	.cells {
+		grid-row: 2;
+		padding-block-end: var(--semantic-dimension-space-padding-small);
+	}
+
+	.cells i,
+	.columns span {
+		inline-size: var(--semantic-dimension-size-inline-element);
+	}
+
+	.stripDetail {
+		padding-inline-start: var(--semantic-dimension-space-padding-medium);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.stripHead,
+	.crossingLine,
+	.unclearHead {
+		transition: none;
+	}
+}
+
+@media (forced-colors: active) {
+	.cells i[data-cell="claim"] {
+		background: CanvasText;
+	}
+}

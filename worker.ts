@@ -381,9 +381,13 @@ function excerptOf(call: GateCall): string {
 		const first = args.edits[0] as { oldText?: unknown; newText?: unknown } | undefined;
 		const oldText = typeof first?.oldText === "string" ? first.oldText : "";
 		const newText = typeof first?.newText === "string" ? first.newText : "";
-		return clip(`- ${oldText}\n+ ${newText}`);
+		return clip([...signed("- ", oldText), ...signed("+ ", newText)].join("\n"));
 	}
 	return clip(typeof args.content === "string" ? args.content : "");
+}
+
+function signed(sign: string, text: string): string[] {
+	return text === "" ? [] : text.split("\n").map((line) => `${sign}${line}`);
 }
 
 function clip(text: string): string {
