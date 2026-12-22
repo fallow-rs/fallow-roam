@@ -2,12 +2,16 @@
 //
 // A crossing's state is one union (`CrossingState`): each state carries what it needs and nothing can disagree.
 //
-//   open ──hold──▶ held ──adopt──▶ adopting ──consumer edits the file──▶ aligned
+//   open ──hold──▶ held ──adopt──▶ adopting ──another edit of the file──▶ aligned
 //    │              │ └──proceed──▶ proceeded
 //    │              └──ask────▶ asked ──adopt / proceed──▶ adopting / proceeded
 //    └──tell (gate in "tell" mode)──▶ adopting
 //
 // A person's "proceed" keeps the crossing in view: it blocks "Clear to land" until the change is gone.
+//
+// A state is about one contract. When the contract changes again, the crossing starts again at `open`, whatever its
+// state was. `aligned` says that the consumer changed the file after it got the contract, with another call than the
+// held one. It does not say that the code is correct: the plugin does not check that.
 
 import { arr, bool, int, lit, map, nul, num, obj, oneOf, type Static, str, union } from "@earendil-works/pi-roam/v1";
 
@@ -131,6 +135,8 @@ export const CrossingRow = obj({
 	state: CrossingState,
 	/** The conversations of the consumer that the gate told already: it tells each one time. */
 	told: arr(str()),
+	/** The calls that the gate held (`callKey`): the same call again is no answer to the contract. */
+	calls: arr(str()),
 	since: num(),
 	/** Found on a reach that is older than the last claim. */
 	stale: bool(),
@@ -250,8 +256,12 @@ export type Board = Static<typeof Board>;
 
 /** One breaking change of another session: an edit of a file in `consumers` crosses it. */
 export const IndexChange = obj({
-	/** Names the change to the server (`changeKey`). */
+	/** Names the change to the server (`changeKey`). It stays when the contract changes again. */
 	key: str(),
+	/** Names the contract that the change gives now (`contractKey`): a decision counts for this contract only. */
+	contract: str(),
+	/** Whether the last run of Fallow in the changer's work tree was good. A change from an older run holds nothing. */
+	supported: bool(),
 	repository: str(),
 	changer: SessionView,
 	/** Empty for a Private changer (its `name` is `null`), as are the next four `null`. */
@@ -294,10 +304,10 @@ export type IndexCrossing = Static<typeof IndexCrossing>;
 
 export const GateIndex = obj({
 	mode: GateMode,
-	/** Whether Fallow gives a contract delta here; without one the gate passes every call. */
+	/** Whether Fallow can give contract changes in the work tree of the session, for its tools. */
 	supported: bool(),
-	/** The work trees of public sessions and of the session itself. */
-	roots: arr(obj({ machine: str(), root: str(), repository: str() })),
+	/** The work trees of public sessions and of the session itself. `supported`: false after a run with no result. */
+	roots: arr(obj({ machine: str(), root: str(), repository: str(), supported: bool() })),
 	own: arr(OwnChange),
 	changes: arr(IndexChange),
 	crossings: arr(IndexCrossing),

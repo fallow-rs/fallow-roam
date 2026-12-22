@@ -20,14 +20,28 @@ export type CrossingEvent =
 			readonly at: number;
 			readonly asked?: { readonly person: string; readonly request: string };
 	  }
-	/** The owner of the change answered the question. */
-	| { readonly kind: "reply"; readonly reply: Reply; readonly by: string; readonly at: number }
+	/** The owner of the change answered the question `request`. */
+	| {
+			readonly kind: "reply";
+			readonly request: string;
+			readonly reply: Reply;
+			readonly by: string;
+			readonly at: number;
+	  }
 	/** The gate told the agent the new contract without a person ("tell" mode). */
 	| { readonly kind: "tell" }
-	/** The consumer session changed the consumer file after it adopted the contract. */
+	/** The gate could not tell the agent in time after all: the call passed. */
+	| { readonly kind: "passed" }
+	/** The consumer session changed the consumer file after it got the contract, with another call than the held one. */
 	| { readonly kind: "edited"; readonly at: number }
-	/** The card or the question ended with no answer (declined, expired, closed): the gate let the call pass. */
-	| { readonly kind: "released" };
+	/**
+	 * The card or the question ended with no answer (declined, expired, closed): the gate let the call pass. `request`:
+	 * the question that ended; left out: whatever the crossing waits for.
+	 */
+	| { readonly kind: "released"; readonly request?: string };
+
+/** Who adopted a contract that the gate told without a person. */
+const AGENT = "agent";
 
 /** The state after `event`. */
 export function step(state: CrossingState, event: CrossingEvent): CrossingState {
@@ -37,22 +51,27 @@ export function step(state: CrossingState, event: CrossingEvent): CrossingState 
 				? { kind: "held", conversation: event.conversation, request: event.request }
 				: state;
 		case "answer":
-			if (state.kind !== "held") return state;
+			// The hold can arrive late or not at all: an answer counts for an open crossing too.
+			if (state.kind !== "held" && state.kind !== "open") return state;
 			if (event.choice === "adopt") return { kind: "adopting", by: event.by };
 			if (event.choice === "proceed") return { kind: "proceeded", by: event.by, at: event.at };
 			return event.asked === undefined
 				? state
 				: { kind: "asked", person: event.asked.person, request: event.asked.request };
 		case "reply":
-			if (state.kind !== "asked") return state;
+			// An answer to an earlier question decides nothing: that question was about another contract.
+			if (state.kind !== "asked" || state.request !== event.request) return state;
 			return event.reply === "adopt"
 				? { kind: "adopting", by: event.by }
 				: { kind: "proceeded", by: event.by, at: event.at };
 		case "tell":
-			return state.kind === "open" ? { kind: "adopting", by: "agent" } : state;
+			return state.kind === "open" ? { kind: "adopting", by: AGENT } : state;
+		case "passed":
+			return state.kind === "adopting" && state.by === AGENT ? { kind: "open" } : state;
 		case "edited":
 			return state.kind === "adopting" ? { kind: "aligned", by: state.by, at: event.at } : state;
 		case "released":
+			if (event.request !== undefined && (state.kind !== "asked" || state.request !== event.request)) return state;
 			return state.kind === "held" || state.kind === "asked" ? { kind: "open" } : state;
 	}
 }

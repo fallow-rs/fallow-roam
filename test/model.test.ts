@@ -6,7 +6,7 @@ import type { ContractChange } from "../fallow/contract-source.ts";
 import { boardOf, indexOf, landingOrder } from "../model/board.ts";
 import { step } from "../model/crossing.ts";
 import { briefFor, decide } from "../model/gate.ts";
-import { changeKey } from "../model/keys.ts";
+import { changeKey, contractKey } from "../model/keys.ts";
 import { normalize, repoPath, rootKey } from "../model/paths.ts";
 import { DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
 import {
@@ -37,6 +37,7 @@ const CHANGE: ContractChange = {
 
 /** The key of the change of session A, as the index gives it. */
 const REFUND = changeKey("", "sa", CHANGE.file, CHANGE.export);
+const CONTRACT = contractKey("", "sa", CHANGE);
 
 /** Session B is about to edit the refund dialog. */
 const DIALOG_CALL = {
@@ -64,6 +65,7 @@ function claimed(
 		root: extra.root ?? ROOT,
 		repository: extra.repository ?? `${ROOT}/.git`,
 		file,
+		call: `call-${at}`,
 		at,
 	});
 }
@@ -104,12 +106,12 @@ describe("the crossing state machine", () => {
 			asked: { person: "Mira", request: "r2" },
 		});
 		assert.deepEqual(asked, { kind: "asked", person: "Mira", request: "r2" });
-		assert.deepEqual(step(asked, { kind: "reply", reply: "proceed", by: "Mira", at: 6 }), {
+		assert.deepEqual(step(asked, { kind: "reply", request: "r2", reply: "proceed", by: "Mira", at: 6 }), {
 			kind: "proceeded",
 			by: "Mira",
 			at: 6,
 		});
-		assert.deepEqual(step(asked, { kind: "reply", reply: "adopt", by: "Mira", at: 6 }), {
+		assert.deepEqual(step(asked, { kind: "reply", request: "r2", reply: "adopt", by: "Mira", at: 6 }), {
 			kind: "adopting",
 			by: "Mira",
 		});
@@ -185,11 +187,15 @@ describe("claims and runs", () => {
 
 	it("makes a crossing for the gate before the consumer claims the file", () => {
 		const consumer = { session: "sb", name: "B", private: false, person: null, machine: "m1", root: ROOT };
-		const made = ensureCrossing(scene(), { changer: "sa", consumer, file: CHANGE.consumers[1]!, change: REFUND }, 15);
+		const made = ensureCrossing(
+			scene(),
+			{ changer: "sa", consumer, file: CHANGE.consumers[1]!, change: REFUND, contract: CONTRACT },
+			15,
+		);
 		assert.equal(made.row?.state.kind, "open");
 		const none = ensureCrossing(
 			scene(),
-			{ changer: "sa", consumer, file: "apps/web/src/main.ts", change: REFUND },
+			{ changer: "sa", consumer, file: "apps/web/src/main.ts", change: REFUND, contract: CONTRACT },
 			15,
 		);
 		assert.equal(none.row, undefined, "a file outside the reach");
@@ -223,7 +229,7 @@ describe("claims and runs", () => {
 	it("opens an aligned crossing again when the contract changes again", () => {
 		let store = delta(claimed(scene(), "sb", CHANGE.consumers[1]!, 11), [CHANGE], 20);
 		const id = Object.keys(store.crossings)[0]!;
-		store = crossingEvent(store, id, { kind: "tell" }, "1");
+		store = crossingEvent(store, id, { kind: "tell" }, { call: "held", told: "1" });
 		store = claimed(store, "sb", CHANGE.consumers[1]!, 25);
 		assert.equal(store.crossings[id]?.state.kind, "aligned");
 		store = claimed(store, "sa", CHANGE.file, 26);
@@ -361,8 +367,12 @@ describe("the gate", () => {
 
 	it("tells each conversation one time, then passes", () => {
 		const consumer = { session: "sb", name: "B", private: false, person: null, machine: "m1", root: ROOT };
-		const made = ensureCrossing(scene(), { changer: "sa", consumer, file: call.path, change: REFUND }, 15);
-		const told = crossingEvent(made.store, made.row!.id, { kind: "tell" }, "1");
+		const made = ensureCrossing(
+			scene(),
+			{ changer: "sa", consumer, file: call.path, change: REFUND, contract: CONTRACT },
+			15,
+		);
+		const told = crossingEvent(made.store, made.row!.id, { kind: "tell" }, { call: "held", told: "1" });
 		assert.deepEqual(decide(indexOf(told, DEFAULT_SETTINGS, "sb"), call), { kind: "pass", why: "told" });
 		assert.equal(decide(indexOf(made.store, DEFAULT_SETTINGS, "sb"), { ...call, conversation: "20" }).kind, "hold");
 	});

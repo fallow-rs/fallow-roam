@@ -3,7 +3,7 @@
 
 import type { ContractChange } from "../fallow/contract-source.ts";
 import { type CrossingEvent, step } from "./crossing.ts";
-import { changeKey } from "./keys.ts";
+import { changeKey, contractKey } from "./keys.ts";
 import { rootKey } from "./paths.ts";
 import type { Change, CrossingRow, Person, Root, RunStatus, SessionRow, Store } from "./schemas.ts";
 
@@ -22,6 +22,8 @@ export type Claim = {
 	readonly root: string;
 	readonly repository: string;
 	readonly file: string;
+	/** What the call did (`callKey`). */
+	readonly call: string;
 	readonly at: number;
 };
 
@@ -41,7 +43,10 @@ export function salted(store: Store, random: string): Store {
 	return store.salt === "" ? { ...store, salt: random } : store;
 }
 
-/** The store with `claim` recorded, the root marked dirty, and adopting crossings of that file aligned. */
+/**
+ * The store with `claim` recorded, the root marked dirty, and adopting crossings of that file aligned. A call that the
+ * gate held before aligns nothing: the agent sent the same edit again.
+ */
 export function claim(store: Store, claim: Claim): Store {
 	const key = rootKey(claim.machine, claim.root);
 	const before = store.sessions[claim.session];
@@ -64,7 +69,7 @@ export function claim(store: Store, claim: Claim): Store {
 	};
 	const crossings = { ...store.crossings };
 	for (const [id, row] of Object.entries(store.crossings))
-		if (row.consumer === claim.session && row.file === claim.file)
+		if (row.consumer === claim.session && row.file === claim.file && !row.calls.includes(claim.call))
 			crossings[id] = { ...row, state: step(row.state, { kind: "edited", at: claim.at }) };
 	return {
 		...store,
@@ -220,9 +225,17 @@ export function breaking(change: Change): boolean {
 	return change.status === "changed" || change.status === "removed";
 }
 
-/** The id of the crossing of `changer`'s `export` with `consumer`'s `file`. */
-export function crossingId(changer: string, consumer: string, file: string, exported: string): string {
-	return [changer, consumer, file, exported].join("|");
+/**
+ * The id of the crossing of `changer`'s `change` with `consumer`'s `file`. Two files can each export the same name, so
+ * the file of the change is a part of it.
+ */
+export function crossingId(
+	changer: string,
+	consumer: string,
+	file: string,
+	change: Pick<Change, "file" | "export">,
+): string {
+	return [changer, consumer, file, change.export, change.file].join("|");
 }
 
 /**
@@ -244,7 +257,7 @@ export function crossingsOf(store: Store, at: number): Store["crossings"] {
 			if (here === undefined || here !== repositoryOf(store, store.sessions[changer]?.root ?? null)) continue;
 			for (const file of change.consumers) {
 				if (!(file in row.files)) continue;
-				const id = crossingId(changer, consumer, file, change.export);
+				const id = crossingId(changer, consumer, file, change);
 				next[id] = rowOf(store.crossings[id], { changer, consumer, file, change, at });
 			}
 		}
@@ -275,16 +288,12 @@ function rowOf(
 	}: { changer: string; consumer: string; file: string; change: Change; at: number },
 ): CrossingRow {
 	const others = change.consumers.filter((other) => other !== file);
-	// The contract changed again after a decision: the decision was about another contract, so the crossing opens again.
-	// A card that a person has open now stays as it is.
-	const again =
-		old !== undefined &&
-		(old.before !== change.before || old.after !== change.after) &&
-		old.state.kind !== "held" &&
-		old.state.kind !== "asked";
+	// The contract changed again: what was decided, asked or told was about another contract, so the crossing starts
+	// again. A card or a question that is still open answers for the old contract, and that answer finds no crossing.
+	const again = old !== undefined && (old.before !== change.before || old.after !== change.after);
 	const kept = again ? undefined : old;
 	return {
-		id: crossingId(changer, consumer, file, change.export),
+		id: crossingId(changer, consumer, file, change),
 		changer,
 		consumer,
 		file,
@@ -297,6 +306,7 @@ function rowOf(
 		othersCount: others.length,
 		state: kept?.state ?? { kind: "open" },
 		told: kept?.told ?? [],
+		calls: kept?.calls ?? [],
 		since: kept?.since ?? at,
 		stale: false,
 	};
@@ -336,7 +346,7 @@ export function known(store: Store, info: SessionInfo): Store {
 
 /**
  * The crossing that the gate found for a call of session `consumer` on `file`, made if it is new (the consumer has not
- * claimed the file yet). `undefined` when the change is gone.
+ * claimed the file yet). `undefined` when the change is gone, or gives another contract than the gate saw.
  */
 export function ensureCrossing(
 	store: Store,
@@ -344,8 +354,9 @@ export function ensureCrossing(
 		readonly changer: string;
 		readonly consumer: SessionInfo;
 		readonly file: string;
-		/** The key of the change (`changeKey`). */
+		/** The key of the change (`changeKey`), and of the contract that the gate saw (`contractKey`). */
 		readonly change: string;
+		readonly contract: string;
 	},
 	at: number,
 ): { readonly store: Store; readonly row: CrossingRow | undefined } {
@@ -357,15 +368,20 @@ export function ensureCrossing(
 			row.file === args.file &&
 			keyOf(row.changedFile, row.export) === args.change,
 	);
-	if (existing !== undefined) return { store, row: existing };
+	const seen = (change: Pick<Change, "file" | "export" | "before" | "after">) =>
+		contractKey(store.salt, args.changer, change) === args.contract;
+	if (existing !== undefined) {
+		const { changedFile: file, export: exported, before, after } = existing;
+		return { store, row: seen({ file, export: exported, before, after }) ? existing : undefined };
+	}
 	const here = store.roots[rootKey(args.consumer.machine, args.consumer.root)];
 	if (here === undefined || repositoryKey(here) !== repositoryOf(store, store.sessions[args.changer]?.root ?? null))
 		return { store, row: undefined };
 	const change = changesOf(store, args.changer).find(
 		(one) => breaking(one) && keyOf(one.file, one.export) === args.change && one.consumers.includes(args.file),
 	);
-	if (change === undefined) return { store, row: undefined };
-	const id = crossingId(args.changer, args.consumer.session, args.file, change.export);
+	if (change === undefined || !seen(change)) return { store, row: undefined };
+	const id = crossingId(args.changer, args.consumer.session, args.file, change);
 	const withConsumer = known(store, args.consumer);
 	const row = rowOf(undefined, {
 		changer: args.changer,
@@ -377,24 +393,56 @@ export function ensureCrossing(
 	return { store: { ...withConsumer, crossings: { ...withConsumer.crossings, [id]: row } }, row };
 }
 
-/** The store with `event` applied to crossing `id`; `told` adds the conversation the gate told. */
-export function crossingEvent(store: Store, id: string, event: CrossingEvent, told?: string): Store {
+/** The held call that a gate event is about. */
+export type HeldCall = {
+	/** What the call does (`callKey`). */
+	readonly call: string;
+	/** The conversation, when the gate told it the contract: the gate then holds no more calls of it for the crossing. */
+	readonly told?: string;
+};
+
+/** The store with `event` applied to crossing `id`, and the held call of the event kept. */
+export function crossingEvent(store: Store, id: string, event: CrossingEvent, held?: HeldCall): Store {
 	const row = store.crossings[id];
 	if (row === undefined) return store;
-	const next: CrossingRow = {
-		...row,
-		state: step(row.state, event),
-		told: told === undefined || row.told.includes(told) ? row.told : [...row.told, told],
-	};
-	return { ...store, crossings: { ...store.crossings, [id]: next } };
+	return withRow(store, { ...marked(row, held), state: step(row.state, event) });
 }
 
-/** The store with `conversation` told about crossing `id`: the gate holds no more calls of it for that crossing. */
-export function markTold(store: Store, id: string, conversation: string): Store {
+/** The store with the conversation and the call of `held` known to crossing `id`, in the state that it has. */
+export function markTold(store: Store, id: string, held: HeldCall): Store {
 	const row = store.crossings[id];
-	if (row === undefined || row.told.includes(conversation)) return store;
-	return { ...store, crossings: { ...store.crossings, [id]: { ...row, told: [...row.told, conversation] } } };
+	return row === undefined ? store : withRow(store, marked(row, held));
 }
+
+/** The store as if the gate had not told `held`: its answer came too late, and the call passed. */
+export function untold(store: Store, id: string, held: HeldCall): Store {
+	const row = store.crossings[id];
+	if (row === undefined) return store;
+	const told = row.told.filter((one) => one !== held.told);
+	return withRow(store, {
+		...row,
+		// Another conversation can know the contract already: then the crossing keeps its state.
+		state: told.length === 0 ? step(row.state, { kind: "passed" }) : row.state,
+		told,
+		calls: row.calls.filter((one) => one !== held.call),
+	});
+}
+
+function marked(row: CrossingRow, held: HeldCall | undefined): CrossingRow {
+	if (held === undefined) return row;
+	return {
+		...row,
+		told: held.told === undefined ? row.told : added(row.told, held.told),
+		calls: added(row.calls, held.call),
+	};
+}
+
+const added = (list: string[], one: string): string[] => (list.includes(one) ? list : [...list, one]);
+
+const withRow = (store: Store, row: CrossingRow): Store => ({
+	...store,
+	crossings: { ...store.crossings, [row.id]: row },
+});
 
 /** The store without its Private sessions (the settings no longer let them join). */
 export function forgetPrivate(store: Store): Store {

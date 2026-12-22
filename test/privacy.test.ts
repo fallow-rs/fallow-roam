@@ -37,6 +37,7 @@ function claimed(store: Store, session: string, file: string, at: number, who: W
 		root: who.root ?? ROOT,
 		repository: `${ROOT}/.git`,
 		file,
+		call: `call-${at}`,
 		at,
 	});
 }
@@ -118,7 +119,13 @@ describe("a session that becomes Private later", () => {
 			at: 11,
 			asked: { person: "PERSON-sa", request: "REQUEST-2" },
 		});
-		const replied = crossingEvent(asked, id, { kind: "reply", reply: "adopt", by: "PERSON-sa", at: 12 });
+		const replied = crossingEvent(asked, id, {
+			kind: "reply",
+			request: "REQUEST-2",
+			reply: "adopt",
+			by: "PERSON-sa",
+			at: 12,
+		});
 		const aligned = claimed(replied, "sb", SECRET, 13);
 		return { held, asked, replied, aligned };
 	};

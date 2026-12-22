@@ -7,7 +7,7 @@
 //   opaque keys in place of its export and its consumers.
 
 import { unsettled } from "./crossing.ts";
-import { changeKey, fileKey, repositoryId } from "./keys.ts";
+import { changeKey, contractKey, fileKey, repositoryId } from "./keys.ts";
 import type {
 	Board,
 	Cell,
@@ -263,6 +263,11 @@ function order(a: string, b: string): number {
 	return a.length - b.length || a.localeCompare(b);
 }
 
+/** Whether Fallow can give contract changes in `root`: it did in the last run, or no run ended yet. */
+function usable(root: Root | undefined): boolean {
+	return root === undefined || root.status.kind === "ok" || root.status.kind === "idle";
+}
+
 /** The index for the worker of session `session`: what its gate and its tools need, and no more. */
 export function indexOf(store: Store, settings: Settings, session: string): GateIndex {
 	const { salt } = store;
@@ -275,6 +280,8 @@ export function indexOf(store: Store, settings: Settings, session: string): Gate
 			const key = changeKey(salt, changer, change.file, change.export);
 			const shared = {
 				key,
+				contract: contractKey(salt, changer, change),
+				supported: root.status.kind === "ok",
 				repository: repositoryId(salt, repositoryKey(root)),
 				changer: viewOf(store, changer),
 			};
@@ -307,13 +314,14 @@ export function indexOf(store: Store, settings: Settings, session: string): Gate
 	);
 	return {
 		mode: settings.gate,
-		supported: Object.values(store.roots).some((root) => root.status.kind === "ok"),
+		supported: usable(store.roots[store.sessions[session]?.root ?? ""]),
 		roots: Object.entries(store.roots)
 			.filter(([key]) => open.has(key))
 			.map(([, root]) => ({
 				machine: root.machine,
 				root: root.root,
 				repository: repositoryId(salt, repositoryKey(root)),
+				supported: usable(root),
 			})),
 		own: changesOf(store, session)
 			.filter((change) => breaking(change) && change.consumers.length > 0)
