@@ -3,10 +3,10 @@
 // with a Commons, and its sessions. Each step waits on live state, never on a fixed sleep.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
@@ -73,6 +73,11 @@ export type SessionOptions = {
 
 const PATH = process.env.PATH ?? "";
 
+/** `PATH` without the folders that hold a Fallow: a developer's machine can have one installed. */
+const PATH_WITHOUT_FALLOW = PATH.split(delimiter)
+	.filter((folder) => !existsSync(join(folder, "fallow")))
+	.join(delimiter);
+
 export class Scene {
 	t!: TestServer;
 	folder!: FolderPath;
@@ -96,7 +101,8 @@ export class Scene {
 		const fallow = options.fallow ?? "delta";
 		// The machine's commands run in this process's environment: the stand-in goes first on PATH.
 		const real = fallow === "delta" ? process.env.FALLOW_BIN : undefined;
-		process.env.PATH = fallow === "none" ? PATH : `${installFallow(join(this.#temp, "bin"), real)}:${PATH}`;
+		process.env.PATH =
+			fallow === "none" ? PATH_WITHOUT_FALLOW : `${installFallow(join(this.#temp, "bin"), real)}:${PATH}`;
 		if (fallow === "unsupported") process.env.FALLOW_STANDIN = "unsupported";
 		else delete process.env.FALLOW_STANDIN;
 		this.#plugin = pluginFolder();
