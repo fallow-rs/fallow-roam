@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fallow Commons in Pi Roam: direction C, the strip board</title>
+<style>
+/* Tokens: host variables first, fallbacks by colour scheme. */
+:root{
+  color-scheme: light dark;
+  --bg: var(--background, #fbfaf7);
+  --fg: var(--foreground, #1c1b1c);
+  --mu: var(--muted, #f1f0ea);
+  --mf: var(--muted-foreground, #5f5e58);
+  --cd: var(--card, #ffffff);
+  --bd: var(--border, #dcdbd4);
+  --pr: var(--primary, #1c1b1c);
+  --pf: var(--background, #fbfaf7);
+  --ac: var(--accent, #e9e7dd);
+  --de: var(--destructive, #b93320);
+  --wa: var(--warning, #8f6200);
+  --su: var(--success, #00724c);
+  --in: var(--info, #005fb3);
+  --r: var(--radius, 8px);
+  --sans: var(--font-sans, "Niphra Sans", "Helvetica Neue", Helvetica, Arial, sans-serif);
+  --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+  /* Session marks: fixed order, paired with a letter and a pattern. */
+  --sa: #6a4bc0; --sb: #b0500f; --sc: #0c7780; --sd: #66700a;
+  --hair: 1px solid var(--bd);
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg: var(--background, #131312);
+    --fg: var(--foreground, #edece7);
+    --mu: var(--muted, #1e1e1c);
+    --mf: var(--muted-foreground, #a5a49c);
+    --cd: var(--card, #1a1a19);
+    --bd: var(--border, #353430);
+    --pr: var(--primary, #edece7);
+    --pf: var(--background, #131312);
+    --ac: var(--accent, #2a2a27);
+    --de: var(--destructive, #f07560);
+    --wa: var(--warning, #dfa833);
+    --su: var(--success, #44c996);
+    --in: var(--info, #70b2ff);
+    --sa: #ad9af2; --sb: #f29a62; --sc: #55c6cf; --sd: #bccb55;
+  }
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font:13px/1.45 var(--sans);color:var(--fg);-webkit-text-size-adjust:100%}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:inherit}
+code,.m{font-family:var(--mono);font-size:.92em}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid var(--in);outline-offset:2px;border-radius:4px}
+.vh{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.mf{color:var(--mf)}
+.nw{white-space:nowrap}
+.tr{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-inline-size:0}
+
+/* Window */
+.win{color:var(--fg);background:var(--bg);border-block:var(--hair);min-inline-size:0}
+.tb{display:flex;align-items:center;gap:10px;padding:0 12px;block-size:40px;border-block-end:var(--hair)}
+.tb .pi{inline-size:22px;block-size:22px;border-radius:6px;background:var(--pr);color:var(--pf);display:grid;place-items:center;font:600 13px var(--mono);flex:none}
+.tb .ttl{display:flex;flex-direction:column;min-inline-size:0;line-height:1.2;flex:1}
+.tb .ttl b{font-weight:600}
+.tb .ttl span{font-size:11px;color:var(--mf)}
+.tb .chip{font-size:12px;border:var(--hair);border-radius:999px;padding:2px 9px;color:var(--mf);flex:none}
+.tb .dot{inline-size:8px;block-size:8px;border-radius:50%;background:var(--su);flex:none}
+.tb .burger{display:none;inline-size:28px;block-size:28px;border-radius:6px;place-items:center;flex:none}
+.av{inline-size:22px;block-size:22px;border-radius:50%;border:var(--hair);background:var(--cd);display:inline-grid;place-items:center;font-size:10px;font-weight:600;flex:none}
+.av.ag{border-radius:5px;font-family:var(--mono)}
+.avs{display:inline-flex}
+.avs .av+.av{margin-inline-start:-5px}
+
+.body{display:grid;grid-template-columns:216px minmax(0,1fr)}
+.rail{border-inline-end:var(--hair);padding:10px 8px;display:flex;flex-direction:column;gap:2px;background:var(--mu);min-inline-size:0}
+.rail .new{border:var(--hair);background:var(--cd);border-radius:var(--r);padding:6px 10px;font-weight:600;margin-block-end:8px}
+.rail h3{font-size:11px;font-weight:600;color:var(--mf);margin:12px 8px 4px;letter-spacing:.02em}
+.rail .row{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;min-inline-size:0}
+.rail .row[aria-current]{background:var(--ac);font-weight:600}
+.rail .row .n{margin-inline-start:auto;font-size:11px;color:var(--mf);font-variant-numeric:tabular-nums}
+.sm{inline-size:8px;block-size:8px;border-radius:50%;border:1.5px solid var(--mf);flex:none}
+.sm.run{border-color:var(--in);background:var(--in)}
+.sm.wait{border-color:var(--wa);background:var(--wa)}
+.rail .foot{margin-block-start:auto;padding:10px 8px 2px;color:var(--mf);font-size:12px}
+
+.sess{min-inline-size:0;display:flex;flex-direction:column}
+.sess-h{display:flex;align-items:center;gap:10px;padding:8px 14px;border-block-end:var(--hair);flex-wrap:wrap}
+.sess-h h1{font-size:14px;font-weight:600;margin:0;flex:1 1 12ch;min-inline-size:0}
+.fchip{display:inline-flex;align-items:center;gap:6px;border:var(--hair);border-radius:999px;padding:2px 9px 2px 4px;font-size:12px;background:var(--cd)}
+.fmark{inline-size:16px;block-size:16px;border-radius:4px;background:#1c1b1c;color:#fdfaef;display:inline-grid;place-items:center;font:700 10px var(--sans);flex:none}
+.fchip[data-tone="warn"]{border-color:var(--wa);color:var(--wa)}
+.fchip[data-tone="ok"]{color:var(--su)}
+
+/* Replay control */
+.replay{display:flex;align-items:center;gap:8px;padding:6px 14px;border-block-end:var(--hair);background:var(--mu);flex-wrap:wrap}
+.replay .lbl{font-size:11px;color:var(--mf);font-weight:600}
+.replay .btn{border:var(--hair);background:var(--cd);border-radius:6px;padding:3px 9px;font-size:12px;min-block-size:28px}
+.replay .btn:hover{background:var(--ac)}
+.replay ol{display:flex;gap:4px;list-style:none;margin:0;padding:0}
+.replay ol button{inline-size:22px;block-size:22px;border-radius:50%;border:var(--hair);font-size:11px;text-align:center;background:var(--cd);font-variant-numeric:tabular-nums}
+.replay ol button[aria-current="step"]{background:var(--pr);color:var(--pf);border-color:var(--pr)}
+.replay .cap{flex:1 1 22ch;min-inline-size:0;font-size:12px}
+
+.tabs{display:none;border-block-end:var(--hair)}
+.tabs button{flex:1;text-align:center;padding:9px 6px;font-weight:600;color:var(--mf);border-block-end:2px solid transparent;min-block-size:40px}
+.tabs button[aria-selected="true"]{color:var(--fg);border-block-end-color:var(--fg)}
+
+.area{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);flex:1;min-block-size:38rem}
+.chat{min-inline-size:0;display:flex;flex-direction:column;border-inline-end:var(--hair);container-type:inline-size}
+.pane{min-inline-size:0;display:flex;flex-direction:column;container-type:inline-size;background:var(--bg)}
+.ptabs{display:flex;gap:2px;padding:6px 8px 0;border-block-end:var(--hair);background:var(--mu)}
+.ptabs span{padding:5px 10px;border:var(--hair);border-block-end:0;border-radius:6px 6px 0 0;color:var(--mf);font-size:12px;position:relative;inset-block-start:1px}
+.ptabs span[aria-current]{background:var(--bg);color:var(--fg);font-weight:600}
+
+/* Transcript */
+.log{padding:14px;display:flex;flex-direction:column;gap:12px;flex:1}
+.msg .who{font-size:11px;color:var(--mf);margin-block-end:2px;display:flex;gap:6px;align-items:center}
+.msg p{margin:0;max-inline-size:62ch}
+.msg.me p{background:var(--mu);border-radius:var(--r);padding:8px 10px;display:inline-block}
+.tool{border:var(--hair);border-radius:var(--r);background:var(--cd);padding:6px 10px;display:flex;gap:8px;align-items:baseline;min-inline-size:0;flex-wrap:wrap}
+.tool .vb{font:600 12px var(--mono);flex:none}
+.tool .pth{font-family:var(--mono);font-size:12px;min-inline-size:0;overflow-wrap:anywhere;flex:1 1 14ch}
+.tool .st{font-size:12px;color:var(--mf);flex:none}
+.tool[data-tone="held"]{border-color:var(--wa)}
+.tool[data-tone="held"] .st{color:var(--wa);font-weight:600}
+.tool .add{color:var(--su)} .tool .del{color:var(--de)}
+.note{font-size:12px;color:var(--mf);display:flex;gap:8px;align-items:center}
+.note::before,.note::after{content:"";flex:1;border-block-start:var(--hair)}
+.work{font-size:12px;color:var(--mf);display:flex;gap:6px;align-items:center}
+.work i{inline-size:6px;block-size:6px;border-radius:50%;background:var(--mf);animation:bl 1.2s infinite}
+@keyframes bl{50%{opacity:.25}}
+
+.req{border:1px solid var(--wa);border-radius:var(--r);background:var(--cd);padding:10px}
+.req h4{margin:0 0 4px;font-size:13px}
+.req p:empty{margin:0}
+.req p{margin:0 0 8px;color:var(--mf);font-size:12px;max-inline-size:60ch}
+.acts{display:flex;gap:6px;flex-wrap:wrap}
+.b{border:var(--hair);border-radius:6px;padding:5px 10px;background:var(--cd);font-weight:600;font-size:12px;min-block-size:30px}
+.b:hover{background:var(--ac)}
+.b.p{background:var(--pr);color:var(--pf);border-color:var(--pr)}
+.b.p:hover{opacity:.88;background:var(--pr)}
+.b.q{font-weight:500}
+
+.comp{margin:0 14px 14px;border:var(--hair);border-radius:12px;background:var(--cd);padding:8px 10px}
+.comp .fld{color:var(--mf);padding:2px 0 14px}
+.comp .ft{display:flex;gap:10px;font-size:11px;color:var(--mf);align-items:center;flex-wrap:wrap}
+.comp .ft .send{margin-inline-start:auto;inline-size:24px;block-size:24px;border-radius:50%;background:var(--pr);color:var(--pf);display:grid;place-items:center;font-size:12px}
+
+.code{font:12px/1.5 var(--mono);border:var(--hair);border-radius:6px;background:var(--mu);padding:6px 8px;overflow-wrap:anywhere;white-space:pre-wrap;margin:0}
+.code .a{color:var(--su)} .code .d{color:var(--de)} .code mark{background:none;color:inherit;border-block-end:2px solid var(--wa)}
+
+/* Session marks */
+.sx{inline-size:18px;block-size:18px;border-radius:4px;display:inline-grid;place-items:center;font:700 10px var(--mono);border:1.5px solid var(--sc0);color:var(--sc0);flex:none;background:var(--cd)}
+[data-s="A"]{--sc0:var(--sa)} [data-s="B"]{--sc0:var(--sb)} [data-s="C"]{--sc0:var(--sc)} [data-s="D"]{--sc0:var(--sd)}
+
+@media (max-width:1039px){
+  .body{grid-template-columns:minmax(0,1fr)}
+  .rail{display:none}
+  .tb .burger{display:grid}
+}
+@media (max-width:699px){
+  .tabs{display:flex}
+  .area{grid-template-columns:minmax(0,1fr);min-block-size:0}
+  .chat{border-inline-end:0}
+  .win[data-view="pane"] .chat,.win[data-view="chat"] .pane{display:none}
+  .ptabs{display:none}
+  .tb .chip{display:none}
+  .sess-h{padding:8px 12px}
+  .replay{padding:6px 12px}
+  .log{padding:12px}
+  .comp{margin:0 12px 12px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+
+.xd-2{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+@container (min-width:520px){.xd-2{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.side h5{margin:0 0 4px;font-size:12px;font-weight:600;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.side h5 .mf{font-weight:400}
+.pth2{font-size:11px;margin-block-start:3px;overflow-wrap:anywhere;color:var(--mf)}
+.sm2{font-size:12px;margin:8px 0;color:var(--mf);overflow-wrap:anywhere}
+.ok{color:var(--su);font-weight:600;margin:8px 0 0;font-size:12px}
+.actmsg{font-size:12px;color:var(--mf);margin:6px 0 0}
+.actmsg:empty{margin:0}
+
+.cb{padding:12px 14px 16px;display:flex;flex-direction:column;gap:12px}
+.cb-h{display:flex;gap:4px 10px;align-items:baseline;flex-wrap:wrap}
+.cb-h h2{font-size:14px;margin:0}
+.fresh{margin-inline-start:auto;font-size:11px;color:var(--mf)}
+.cols{display:flex;justify-content:flex-end;gap:3px;font:10px var(--mono);color:var(--mf);padding-inline-end:9px;margin-block-end:-8px}
+.cols span{inline-size:26px;text-align:center}
+.bay{border-block-start:2px solid var(--fg);padding-block-start:6px}
+.bay>h3{font-size:11px;letter-spacing:.07em;text-transform:uppercase;margin:0 0 6px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.bay>h3 small{font-weight:400;letter-spacing:0;text-transform:none;color:var(--mf);font-size:11px}
+.bay .empty{font-size:12px;color:var(--mf);padding:2px 0 4px;margin:0}
+.strips{display:flex;flex-direction:column;gap:4px}
+.strip{border:var(--hair);background:var(--cd);border-radius:3px;--sc0:var(--mf)}
+.strip[data-s="A"]{--sc0:var(--sa)} .strip[data-s="B"]{--sc0:var(--sb)} .strip[data-s="C"]{--sc0:var(--sc)} .strip[data-s="D"]{--sc0:var(--sd)}
+.sh{display:grid;grid-template-columns:30px minmax(0,1fr) auto 171px;gap:0 10px;align-items:center;inline-size:100%;padding:0 8px 0 0;min-block-size:46px}
+.sh:hover{background:var(--mu)}
+.tab{align-self:stretch;display:grid;place-items:center;font:700 13px var(--mono);color:var(--sc0);border-inline-end:2px solid var(--sc0);background-color:var(--cd)}
+.strip[data-s="A"] .tab,.fill[data-s="A"]{background-image:repeating-linear-gradient(45deg,color-mix(in srgb,var(--sa) 38%,transparent) 0 2px,transparent 2px 6px)}
+.strip[data-s="B"] .tab,.fill[data-s="B"]{background-image:radial-gradient(color-mix(in srgb,var(--sb) 55%,transparent) 1.1px,transparent 1.4px);background-size:5px 5px}
+.strip[data-s="C"] .tab,.fill[data-s="C"]{background-image:repeating-linear-gradient(0deg,color-mix(in srgb,var(--sc) 40%,transparent) 0 2px,transparent 2px 5px)}
+.strip[data-s="D"] .tab,.fill[data-s="D"]{background-image:repeating-linear-gradient(90deg,color-mix(in srgb,var(--sd) 42%,transparent) 0 2px,transparent 2px 5px)}
+.tab b{background:var(--cd);padding:0 3px;border-radius:2px;line-height:1.3}
+.mn{display:flex;flex-direction:column;min-inline-size:0;padding:5px 0;line-height:1.3}
+.mn b{font-weight:600}
+.mn .who{font-size:11px;color:var(--mf)}
+.mn .stt{font-size:12px}
+.stt[data-tone="warn"]{color:var(--wa);font-weight:600}
+.stt[data-tone="ok"]{color:var(--su);font-weight:600}
+.nums{display:flex;gap:10px;font:11px var(--mono);color:var(--mf);white-space:nowrap}
+.nums b{color:var(--fg);font-size:13px}
+.cells{display:flex;gap:3px;justify-content:flex-end}
+.cells i{inline-size:26px;block-size:18px;border:var(--hair);border-radius:2px;display:block;background-color:var(--bg)}
+.cells i[data-k="c"]{border:1.5px solid var(--sc0);background-color:color-mix(in srgb,var(--sc0) 18%,var(--cd))}
+.cells i[data-k="r"]{border:1.5px dashed var(--sc0)}
+.cells i[data-x]{outline:2px solid var(--wa);outline-offset:1px}
+.sd{border-block-start:var(--hair);padding:8px 10px 10px 40px;font-size:12px}
+.sd ul{margin:4px 0 0;padding:0;list-style:none}
+.sd li{font-family:var(--mono);font-size:11.5px;overflow-wrap:anywhere;padding:1px 0}
+.sd h5{margin:6px 0 0;font-size:11px;color:var(--mf);font-weight:600}
+.sd h5:first-child{margin-block-start:0}
+.sd p{margin:0 0 6px;max-inline-size:60ch}
+.xg{border-inline-start:3px solid var(--wa);padding-inline-start:7px;display:flex;flex-direction:column;gap:4px}
+.xl{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:baseline;inline-size:100%;padding:5px 6px;font-size:12px;border-radius:3px;min-block-size:30px}
+.xl:hover{background:var(--mu)}
+.xl .xm{font:700 12px var(--mono);color:var(--wa)}
+.xl .car{margin-inline-start:auto;color:var(--mf);font-size:11px}
+.xd{border:1px solid var(--wa);border-radius:3px;background:var(--cd);padding:10px}
+.fnote{font-size:11px;color:var(--mf);margin:0;max-inline-size:64ch}
+@container (max-width:479px){
+  .sh{grid-template-columns:30px minmax(0,1fr) auto;grid-template-rows:auto auto;gap:0 8px}
+  .tab{grid-row:1 / span 2}
+  .mn{grid-column:2 / span 2;padding-block-end:2px}
+  .nums{grid-column:2;grid-row:2;padding-block-end:6px}
+  .cells{grid-column:3;grid-row:2;padding-block-end:6px}
+  .cells i{inline-size:20px}
+  .cols span{inline-size:20px}
+  .sd{padding-inline-start:10px}
+}
+@container (max-width:339px){
+  .nums{flex-direction:column;gap:0}
+}
+
+</style>
+</head>
+<body>
+<div class="win" data-step="2" data-view="pane">
+  <header class="tb">
+    <button class="burger" aria-label="Open the rail" type="button">&#9776;</button>
+    <span class="pi" aria-hidden="true">&pi;</span>
+    <div class="ttl"><b class="tr">Cancel flow on mobile web</b><span class="tr">This device &middot; ~/code/harbourline</span></div>
+    <span class="chip">Plugins 14</span>
+    <span class="dot" role="img" aria-label="Connected"></span>
+    <span class="av" role="img" aria-label="Jonas Lindqvist, you">JL</span>
+  </header>
+  <div class="body">
+    <nav class="rail" aria-label="Coding rail">
+      <button class="new" type="button">New session</button>
+      <div class="row"><span>Inbox</span><span class="n" data-from="0" data-to="1">1</span><span class="n" data-from="2" data-to="3">2</span><span class="n" data-from="4">1</span></div>
+      <h3>harbourline</h3>
+      <div class="row"><span class="sm run"></span><span class="tr">Refund partial sailings</span><span class="sx" data-s="A">A</span></div>
+      <div class="row" aria-current="page"><span class="sm run" data-from="0" data-to="1"></span><span class="sm wait" data-from="2" data-to="3"></span><span class="sm run" data-from="4"></span><span class="tr">Cancel flow on mobile web</span><span class="sx" data-s="B">B</span></div>
+      <div class="row"><span class="sm run"></span><span class="tr">Move fares to date-fns</span><span class="sx" data-s="C">C</span></div>
+      <div class="row"><span class="sm wait"></span><span class="tr">Manifest PDF export</span><span class="sx" data-s="D">D</span></div>
+      <h3>Fallow Commons</h3>
+      <div class="row"><span class="tr">Crossings</span><span class="n" data-from="0" data-to="1">0</span><span class="n" data-from="2" data-to="3">1 open</span><span class="n" data-from="4">1 aligned</span></div>
+      <div class="row"><span class="tr">Decisions</span><span class="n">1 waits</span></div>
+      <div class="row"><span class="tr">Unclaimed changes</span><span class="n">0</span></div>
+      <div class="foot">Settings</div>
+    </nav>
+    <main class="sess">
+      <div class="sess-h">
+        <h1 class="tr">Cancel flow on mobile web</h1>
+        <span class="avs" role="img" aria-label="Here now: Jonas, Teo as viewer, Pi"><span class="av">JL</span><span class="av">TV</span><span class="av ag">&pi;</span></span>
+        <span class="fchip" data-tone="ok" data-from="0" data-to="1"><span class="fmark" aria-hidden="true">f</span>Clear</span>
+        <span class="fchip" data-tone="warn" data-from="2" data-to="3"><span class="fmark" aria-hidden="true">f</span>1 crossing</span>
+        <span class="fchip" data-tone="ok" data-from="4"><span class="fmark" aria-hidden="true">f</span>Aligned, lands 2nd</span>
+      </div>
+      <div class="replay" role="group" aria-label="Demo replay of the crossing">
+        <span class="lbl">Demo replay</span>
+        <button class="btn" type="button" id="rp-prev" aria-label="Previous step">&larr;</button>
+        <button class="btn" type="button" id="rp-play" aria-pressed="false">Play</button>
+        <button class="btn" type="button" id="rp-next" aria-label="Next step">&rarr;</button>
+        <ol aria-label="Steps">
+          <li><button type="button" aria-label="Step 1: both sessions work">1</button></li>
+          <li><button type="button" aria-label="Step 2: the contract changes">2</button></li>
+          <li><button type="button" aria-label="Step 3: the edit is held">3</button></li>
+          <li><button type="button" aria-label="Step 4: the agent adopts the contract">4</button></li>
+          <li><button type="button" aria-label="Step 5: aligned">5</button></li>
+        </ol>
+        <span class="cap" id="rp-cap" aria-live="polite"></span>
+      </div>
+      <div class="tabs" role="tablist" aria-label="Session views">
+        <button type="button" role="tab" data-view="chat" aria-controls="chat">Chat</button>
+        <button type="button" role="tab" data-view="pane" aria-controls="pane">Commons</button>
+      </div>
+      <div class="area">
+        <section class="chat" id="chat" aria-label="Chat">
+          <div class="log">
+
+<div class="msg me"><div class="who"><span class="av" aria-hidden="true">JL</span>Jonas &middot; 14:06</div><p>On a phone, the cancel flow must show the refund per sailing. Use the refund dialog from Account again.</p></div>
+<div class="msg"><div class="who"><span class="av ag" aria-hidden="true">&pi;</span>Pi</div><p>I read the dialog first. Then I add a compact layout for narrow screens.</p></div>
+<div class="tool"><span class="vb">read</span><span class="pth">apps/web/src/account/refund-dialog.tsx</span><span class="st">142 lines</span></div>
+<div class="tool"><span class="vb">edit</span><span class="pth">apps/web/src/cancel/summary.tsx</span><span class="st"><span class="add">+38</span> <span class="del">&minus;4</span></span></div>
+<div class="work" data-to="1"><i></i>Pi works</div>
+<div class="tool" data-tone="held" data-from="2" data-to="2"><span class="vb">edit</span><span class="pth">apps/web/src/account/refund-dialog.tsx</span><span class="st">Held by Fallow Commons</span></div>
+<div class="tool" data-from="3" data-to="3"><span class="vb">edit</span><span class="pth">apps/web/src/account/refund-dialog.tsx</span><span class="st">Returned to Pi with the crossing</span></div>
+
+<div class="req" data-from="2" data-to="2" role="group" aria-label="Crossing request">
+  <h4>Crossing on <code>quoteRefund</code></h4>
+  <p>Session A (Mira) changed this contract 6 minutes ago. This file calls it. Git shows no conflict.</p>
+  <div class="acts"><button class="b p" type="button" data-act="adopt">Adopt their contract</button><button class="b" type="button" data-act="ask">Ask Mira</button><button class="b q" type="button" data-goview="pane">Open in Commons</button></div>
+  <p class="actmsg" data-actmsg aria-live="polite"></p>
+</div>
+
+<div class="msg" data-from="3"><div class="who"><span class="av ag" aria-hidden="true">&pi;</span>Pi</div><p>Session A changes <code>quoteRefund</code>: it now takes the legs. I pass the selected legs, so the dialog works with that contract.</p></div>
+<div class="work" data-from="3" data-to="3"><i></i>Pi writes the call again</div>
+<div class="tool" data-from="4"><span class="vb">edit</span><span class="pth">apps/web/src/account/refund-dialog.tsx</span><span class="st"><span class="add">+6</span> <span class="del">&minus;2</span></span></div>
+<div class="note" data-from="4">Crossing aligned with Refund partial sailings</div>
+
+          </div>
+          <div class="comp">
+            <div class="fld">Write to Pi. Use @ for people, files and things.</div>
+            <div class="ft"><span>opus 5.5 &middot; high</span><span>This device</span><span class="nw">41% context</span><span class="send" aria-hidden="true">&uarr;</span></div>
+          </div>
+        </section>
+        <section class="pane" id="pane" aria-label="Commons">
+
+<div class="ptabs" aria-hidden="true"><span>Changes</span><span aria-current="true">Commons</span><span>+</span></div>
+<div class="cb">
+  <div class="cb-h"><h2>harbourline</h2><span class="mf" id="cb-sum"></span><span class="fresh" id="cb-fresh"></span></div>
+  <div class="cols" aria-hidden="true"><span>web</span><span>api</span><span>far</span><span>pay</span><span>man</span><span>ui</span></div>
+  <div id="bays"></div>
+  <p class="fnote">Solid cell: the session changed files in that package. Dashed cell: its reach. Reach is a syntactic pointer from Fallow, not a proof. The gate is advice: an edit through the shell does not pass it.</p>
+</div>
+
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+<script>
+(function(){
+"use strict";
+var win=document.querySelector(".win");
+var CAPS=[
+ "Four sessions work on harbourline. No claim touches another.",
+ "Session A changes the contract of quoteRefund. Fallow computes its reach: 3 files.",
+ "Session B calls edit on a file in that reach. The gate holds the call one time.",
+ "Jonas adopts the contract of A. Pi writes the call again.",
+ "The edit passes. The crossing is aligned. A lands first, then B."
+];
+var step=Number(win.dataset.step), timer=null, hooks=[];
+var cap=document.getElementById("rp-cap"), playBtn=document.getElementById("rp-play");
+var dots=[].slice.call(document.querySelectorAll(".replay ol button"));
+var still=window.matchMedia("(prefers-reduced-motion: reduce)");
+function apply(){
+  win.dataset.step=String(step);
+  [].forEach.call(document.querySelectorAll("[data-from],[data-to]"),function(el){
+    var f=Number(el.dataset.from||0), t=Number(el.dataset.to||9);
+    el.hidden=!(step>=f&&step<=t);
+  });
+  dots.forEach(function(b,i){ if(i===step){b.setAttribute("aria-current","step");} else {b.removeAttribute("aria-current");} });
+  cap.textContent=(step+1)+" of 5. "+CAPS[step];
+  hooks.forEach(function(f){f(step);});
+  wb();
+}
+/* Paths break after a slash, not inside a name. */
+function wb(){
+  [].forEach.call(document.querySelectorAll(".pth,.pth2,.sd li,.mk .m,.sm2 code,.fd h3"),function(el){
+    if(el.children.length||el.dataset.wb){ return; }
+    var t=el.textContent; if(t.indexOf("/")<0){ return; }
+    el.textContent="";
+    t.split("/").forEach(function(part,i,arr){
+      el.appendChild(document.createTextNode(part+(i<arr.length-1?"/":"")));
+      if(i<arr.length-1){ el.appendChild(document.createElement("wbr")); }
+    });
+    el.dataset.wb="1";
+  });
+}
+function go(n){ step=Math.max(0,Math.min(4,n)); apply(); }
+function stop(){ window.clearInterval(timer); timer=null; playBtn.textContent="Play"; playBtn.setAttribute("aria-pressed","false"); }
+function play(){
+  if(timer){ stop(); return; }
+  if(step>=4){ go(0); }
+  playBtn.textContent="Pause"; playBtn.setAttribute("aria-pressed","true");
+  timer=window.setInterval(function(){ if(step>=4){ stop(); return; } go(step+1); if(step>=4){ stop(); } }, 2400);
+}
+document.getElementById("rp-prev").addEventListener("click",function(){ stop(); go(step-1); });
+document.getElementById("rp-next").addEventListener("click",function(){ stop(); go(step+1); });
+playBtn.addEventListener("click",play);
+dots.forEach(function(b,i){ b.addEventListener("click",function(){ stop(); go(i); }); });
+document.querySelector(".replay").addEventListener("keydown",function(e){
+  if(e.key==="ArrowRight"){ stop(); go(step+1); e.preventDefault(); }
+  if(e.key==="ArrowLeft"){ stop(); go(step-1); e.preventDefault(); }
+});
+/* Choices of the crossing: event delegation, because some views draw again. */
+document.addEventListener("click",function(e){
+  var el=e.target.closest("[data-act]"); if(!el){ return; }
+  var act=el.dataset.act, msgs=document.querySelectorAll("[data-actmsg]");
+  function say(t){ [].forEach.call(msgs,function(m){ m.textContent=t; }); }
+  if(act==="adopt"){ stop(); say(""); go(3); window.setTimeout(function(){ if(step===3){ go(4); } }, still.matches?0:1600); }
+  if(act==="ask"){ say("Sent to Mira in session A. The call stays held until she answers."); }
+  if(act==="proceed"){ say("Recorded. Pi keeps the old call. The crossing stays open for the landing."); }
+});
+/* Phone: one view at a time. */
+var tabs=[].slice.call(document.querySelectorAll(".tabs [role=tab]"));
+function view(v){ win.dataset.view=v; tabs.forEach(function(t){ t.setAttribute("aria-selected",String(t.dataset.view===v)); }); }
+tabs.forEach(function(t){ t.addEventListener("click",function(){ view(t.dataset.view); }); });
+view(win.dataset.view);
+var Commons={ wb:wb, onStep:function(f){ hooks.push(f); }, go:go, still:still, view:view, step:function(){ return step; } };
+
+Commons.xDetail=function(s){
+  var call=s>=3?'const quote = quoteRefund(booking, <mark>selectedLegs</mark>)':'const quote = <mark>quoteRefund(booking)</mark>';
+  var h='<div class="xd-2">'
+   +'<div class="side"><h5><span class="sx" data-s="A">A</span>Their contract <span class="mf">Mira, 6 min ago</span></h5>'
+   +'<pre class="code"><span class="d">- quoteRefund(booking: Booking): Quote</span>\n<span class="a">+ quoteRefund(booking: Booking, legs: LegId[]): Quote</span></pre>'
+   +'<div class="m pth2">packages/payments/src/refund.ts:48</div></div>'
+   +'<div class="side"><h5><span class="sx" data-s="B">B</span>Your call <span class="mf">'+(s>=4?'edited':s===3?'Pi writes it again':'edit held')+'</span></h5>'
+   +'<pre class="code">'+call+'</pre>'
+   +'<div class="m pth2">apps/web/src/account/refund-dialog.tsx:61</div></div></div>'
+   +'<p class="sm2">Also in the reach of A: <code>apps/api/src/routes/refunds.ts</code>, <code>apps/api/src/jobs/refund-batch.ts</code>. Git shows no conflict, because the files differ.</p>';
+  if(s===2){ h+='<div class="acts"><button class="b p" type="button" data-act="adopt">Adopt their contract</button><button class="b" type="button" data-act="ask">Ask Mira</button><button class="b q" type="button" data-act="proceed">Proceed on the old contract</button></div><p class="actmsg" data-actmsg aria-live="polite"></p>'; }
+  if(s===3){ h+='<div class="work"><i></i>Pi writes the call again with the legs.</div>'; }
+  if(s>=4){ h+='<p class="ok">Aligned. Land A first: B then needs 0 more changes. The other order breaks 1 call in B.</p>'; }
+  return h;
+};
+document.addEventListener("click",function(e){ var g=e.target.closest("[data-goview]"); if(g){ Commons.view(g.dataset.goview); var p=document.getElementById("pane"); if(p.scrollIntoView){ p.scrollIntoView({block:"nearest"}); } } });
+
+var PK=["web","api","fares","payments","manifest","ui"];
+var SES={
+ A:{name:"Refund partial sailings",who:"Mira + Pi"},
+ B:{name:"Cancel flow on mobile web",who:"Jonas + Pi, Teo views"},
+ C:{name:"Move fares to date-fns",who:"Pi + 3 subagents, no person here"},
+ D:{name:"Manifest PDF export",who:"Jonas + Pi"}
+};
+function st(id,s){
+  if(id==="A"){
+    if(s===0){ return {claim:1,reach:0,cells:"...c..",t:"Works",files:["packages/payments/src/refund.test.ts"],rf:[]}; }
+    var a={claim:2,reach:3,cells:"rr.c..",t:"Works. Contract changed: quoteRefund",files:["packages/payments/src/refund.ts","packages/payments/src/refund.test.ts"],rf:["apps/web/src/account/refund-dialog.tsx","apps/api/src/routes/refunds.ts","apps/api/src/jobs/refund-batch.ts"]};
+    if(s===2||s===3){ a.t="Its contract is in a crossing"; a.tone="warn"; a.x=0; }
+    if(s===4){ a.t="Lands 1st"; a.tone="ok"; }
+    return a;
+  }
+  if(id==="B"){
+    var b={claim:1,reach:1,cells:"c.....",t:"Works",files:["apps/web/src/cancel/summary.tsx"],rf:["apps/web/src/cancel/route.tsx"]};
+    if(s===2){ b.t="Edit held: refund-dialog.tsx"; b.tone="warn"; b.x=0; }
+    if(s===3){ b.t="Pi writes the call again"; b.tone="warn"; b.x=0; }
+    if(s===4){ b.claim=2; b.t="Lands 2nd, after A"; b.tone="ok"; b.files=b.files.concat(["apps/web/src/account/refund-dialog.tsx"]); }
+    return b;
+  }
+  if(id==="C"){ return {claim:9,reach:14,cells:"rrc...",t:"Works. 3 slices, no crossing",files:["packages/fares/src/season.ts","packages/fares/src/peak.ts","packages/fares/src/quote.ts","6 more files"],rf:["apps/api/src/routes/fares.ts","apps/web/src/booking/dates.ts","12 more files"]}; }
+  return {claim:4,reach:0,cells:".c..c.",t:"Waits for Teo: new dependency pdfkit",tone:"warn",files:["packages/manifest/src/pdf.ts","packages/manifest/src/layout.ts","packages/manifest/package.json","apps/api/src/routes/manifest.ts"],rf:[]};
+}
+var openIds={}, xOpen=true;
+function cellsHtml(c,x){
+  var h="",lab=[];
+  for(var i=0;i<6;i++){ var k=c.charAt(i); h+='<i'+(k!=="."?' data-k="'+k+'"':'')+(x===i?' data-x':'')+'></i>'; }
+  var cl=[],rc=[]; for(var j=0;j<6;j++){ if(c.charAt(j)==="c"){cl.push(PK[j]);} if(c.charAt(j)==="r"){rc.push(PK[j]);} }
+  lab.push(cl.length?"Claim in "+cl.join(", "):"No claim"); if(rc.length){ lab.push("Reach in "+rc.join(", ")); } if(x!==undefined){ lab.push("Crossing in "+PK[x]); }
+  return '<span class="cells" role="img" aria-label="'+lab.join(". ")+'.">'+h+'</span>';
+}
+function stripHtml(id,s){
+  var d=st(id,s), m=SES[id], op=!!openIds[id];
+  var det='<h5>Claim</h5><ul>'+d.files.map(function(f){return "<li>"+f+"</li>";}).join("")+'</ul>';
+  if(d.rf.length){ det+='<h5>Reach</h5><ul>'+d.rf.map(function(f){return "<li>"+f+"</li>";}).join("")+'</ul>'; }
+  if(id==="D"){ det='<p><b>Decision for Teo.</b> This change adds the dependency <code>pdfkit</code> to <code>packages/manifest</code>. 2 packages will load it. Is a new PDF library correct here, or must the manifest use the print service that exists?</p><p class="mf">Teo owns this package and got the question 3 minutes ago. You are Participant: you can add a note, you cannot answer.</p>'+det; }
+  return '<article class="strip" data-id="'+id+'" data-s="'+id+'">'
+   +'<button class="sh" type="button" aria-expanded="'+op+'" aria-controls="d-'+id+'">'
+   +'<span class="tab" aria-hidden="true"><b>'+id+'</b></span>'
+   +'<span class="mn"><b class="tr">'+m.name+'</b><span class="who tr">'+m.who+'</span><span class="stt"'+(d.tone?' data-tone="'+d.tone+'"':'')+'>'+d.t+'</span></span>'
+   +'<span class="nums"><span><b>'+d.claim+'</b> claim</span><span><b>'+d.reach+'</b> reach</span></span>'
+   +cellsHtml(d.cells,d.x)
+   +'</button><div class="sd" id="d-'+id+'"'+(op?'':' hidden')+'>'+det+'</div></article>';
+}
+function bay(title,sub,inner,empty){
+  return '<section class="bay"><h3>'+title+' <small>'+sub+'</small></h3>'+(inner?'<div class="strips">'+inner+'</div>':'<p class="empty">'+empty+'</p>')+'</section>';
+}
+function draw(s){
+  var box=document.getElementById("bays"), before={};
+  [].forEach.call(box.querySelectorAll(".strip"),function(el){ before[el.dataset.id]=el.getBoundingClientRect(); });
+  var x="",dec=stripHtml("D",s),work="",clear="";
+  if(s===2||s===3){
+    x='<div class="xg">'+stripHtml("A",s)
+     +'<button class="xl" type="button" aria-expanded="'+xOpen+'" aria-controls="xd"><span class="xm">&times;</span><span><code>quoteRefund</code>: A changed the contract, B edits a consumer</span><span class="car">'+(xOpen?"Hide":"Show")+'</span></button>'
+     +'<div class="xd" id="xd"'+(xOpen?'':' hidden')+'>'+Commons.xDetail(s)+'</div>'
+     +stripHtml("B",s)+'</div>';
+    work=stripHtml("C",s);
+  } else if(s===4){
+    work=stripHtml("C",s);
+    clear=stripHtml("A",s)+stripHtml("B",s)+'<div class="xd">'+Commons.xDetail(s)+'</div>';
+  } else {
+    work=stripHtml("A",s)+stripHtml("B",s)+stripHtml("C",s);
+  }
+  box.innerHTML=bay("Crossing",x?"1 open":"0 open",x,"No claim touches another claim or reach.")
+   +bay("Decision","1 waits for a person",dec,"")
+   +bay("Working",(s>=2?"1 session":"3 sessions"),work,"")
+   +bay("Clear to land",clear?"in this order":"0 sessions",clear,"No session is ready to land.");
+  document.getElementById("cb-sum").textContent="4 sessions, "+(s===2||s===3?"1 crossing":s===4?"1 aligned":"0 crossings")+", 1 decision";
+  document.getElementById("cb-fresh").textContent=s===0?"Reach is 40 s old":s===1?"Reach is 3 s old":"Reach is 9 s old";
+  if(!Commons.still.matches){
+    [].forEach.call(box.querySelectorAll(".strip"),function(el){
+      var b=before[el.dataset.id]; if(!b||!el.animate){ return; }
+      var a=el.getBoundingClientRect(), dx=b.left-a.left, dy=b.top-a.top;
+      if(dx||dy){ el.animate([{transform:"translate("+dx+"px,"+dy+"px)"},{transform:"none"}],{duration:380,easing:"cubic-bezier(.2,.7,.2,1)"}); }
+    });
+  }
+}
+document.getElementById("bays").addEventListener("click",function(e){
+  var sh=e.target.closest(".sh"), xl=e.target.closest(".xl"), keep;
+  if(sh){ var id=sh.closest(".strip").dataset.id; openIds[id]=!openIds[id]; keep='.strip[data-id="'+id+'"] .sh'; }
+  else if(xl){ xOpen=!xOpen; keep=".xl"; }
+  else { return; }
+  draw(Commons.step()); Commons.wb();
+  var f=document.querySelector("#bays "+keep); if(f){ f.focus(); }
+});
+Commons.onStep(draw);
+
+apply();
+})();
+</script>
+</body>
+</html>
