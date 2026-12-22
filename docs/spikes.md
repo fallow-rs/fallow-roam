@@ -98,10 +98,31 @@ No poll and no CLI run happen in the hook. The server pushes the state to each h
 The JSON has no field with the old and the new signature (`graph_facts`: `exports_added`, `api_width_delta`;
 `deltas`: added public API, boundaries, cycles, dependencies). One run took 0.3 s to 0.6 s on this small project.
 
-Consequence for the plugin: all Fallow output goes through one adapter (`fallow/contract-source.ts`). The adapter
-reads a contract delta when the CLI gives one. Without it, the plugin says that it needs a newer Fallow and raises no
-crossing for an edit of a shared file. The branch `feat/internal-contract-delta` of the Fallow repository adds this
-output. Its final JSON fields were not published when this record was written.
+Consequence for the plugin: all Fallow output goes through one adapter (`fallow/contract-source.ts`). Without a
+contract delta, the plugin says that it needs a newer Fallow and raises no crossing for an edit of a shared file.
+
+### With the contract deltas of fallow-rs/fallow#7200
+
+That change adds `deltas.contract_deltas` to the brief, with the arrays `changed`, `added`, `removed` and `incomplete`.
+It was open when this record was written, so details can change. Measured on `demo/harbourline` with a debug build of
+commit `7a9fa7e6e`:
+
+| State of the work tree | Result |
+| --- | --- |
+| New parameter on `quoteRefund` | 1 entry in `changed`, with both signatures and 4 consumers |
+| Body only | Four empty arrays |
+| New parameter, and an edit in the consumer `refund-dialog.tsx` | 1 entry in `changed`, with **3** consumers |
+| The same, with `--diff-file` that names `refund.ts` only | 1 entry in `changed`, with 4 consumers |
+| `refund.ts` deleted | 1 entry in `removed`, with **no** consumers |
+
+A consumer that is in the diff itself is not in the list. This is correct for a review, but not for the plugin: the
+crossing would go away at the edit that it is about. Thus the plugin runs one more brief for each changed file that a
+session claims, limited to that file. It does this only when more than one file changed. One such run took 0.6 s.
+
+A deleted file has no consumers in the brief, so the plugin cannot hold an edit for it. The removal of one export from
+a file that stays does have its consumers.
+
+The plugin looks for the field, not for a version number: the build above still reports version 3.59.1.
 
 ## Decisions from the spikes
 
