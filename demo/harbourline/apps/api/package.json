@@ -1,0 +1,7 @@
+{
+	"name": "@harbourline/api",
+	"private": true,
+	"type": "module",
+	"main": "./src/main.ts",
+	"dependencies": { "@harbourline/payments": "*", "@harbourline/fares": "*", "@harbourline/ui": "*" }
+}
