@@ -101,7 +101,7 @@ async function verdict(clone: string, seed: Seed, at: number, insert: string) {
 	writeFileSync(path, text.slice(0, at) + insert + text.slice(at));
 	const started = performance.now();
 	try {
-		const { stdout } = await run(program!, COMMANDS.brief("fallow", "HEAD").slice(1), {
+		const { stdout } = await run(program!, COMMANDS.brief("HEAD").slice(1), {
 			cwd: clone,
 			maxBuffer: 1 << 28,
 		});

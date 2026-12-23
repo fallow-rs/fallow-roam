@@ -34,16 +34,33 @@ export function projectsFor(
 
 /** `projectsFor` with the manifests that git lists in the work tree. */
 export async function projectsOf(git: Git, files: readonly string[]): Promise<readonly string[]> {
+	return (await finderOf(git))(files);
+}
+
+/** The files of each project that has one of `files`, by the folder of the project. */
+export async function byProject(git: Git, files: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+	const find = await finderOf(git);
+	const found = new Map<string, string[]>();
+	for (const file of files) {
+		const [folder = ""] = find([file]).filter((one) => holds(one, file));
+		found.set(folder, [...(found.get(folder) ?? []), file]);
+	}
+	return found;
+}
+
+async function finderOf(git: Git): Promise<(files: readonly string[]) => readonly string[]> {
 	const [listed, marked] = await Promise.all([
 		git(COMMANDS.gitManifests(), SMALL_LIMIT),
 		git(COMMANDS.gitWorkspaces(), SMALL_LIMIT),
 	]);
-	if (listed.kind !== "ok") return [""];
+	if (listed.kind !== "ok") return () => [""];
 	const all = listed.stdout.split("\0").filter((one) => one !== "");
 	const isManifest = (file: string) => file.endsWith("package.json");
 	// `git grep` ends with 1 when nothing matches.
 	const fields = marked.kind === "ok" ? marked.stdout.split("\0").filter((one) => one !== "") : [];
-	return projectsFor(files, all.filter(isManifest), [...all.filter((file) => !isManifest(file)), ...fields]);
+	const manifests = all.filter(isManifest);
+	const workspaces = [...all.filter((file) => !isManifest(file)), ...fields];
+	return (files) => projectsFor(files, manifests, workspaces);
 }
 
 /** `path` of project `folder`, relative to the root. */

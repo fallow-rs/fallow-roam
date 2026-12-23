@@ -260,6 +260,7 @@
 	align-items: baseline;
 	gap: 0 var(--semantic-dimension-space-gap-small);
 	min-inline-size: 0;
+	overflow-wrap: anywhere;
 }
 
 .stripName {
@@ -573,6 +574,7 @@
 	max-inline-size: 100%;
 	block-size: auto;
 	min-block-size: var(--semantic-dimension-size-medium);
+	overflow-wrap: anywhere;
 	white-space: normal;
 }
 

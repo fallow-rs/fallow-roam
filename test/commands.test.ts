@@ -39,23 +39,21 @@ async function output(argv: readonly string[]): Promise<string> {
 
 describe("the commands of the plugin", () => {
 	it("reads the version", async () => {
-		assert.notEqual(readVersion(await output(COMMANDS.version("fallow"))), undefined);
+		assert.notEqual(readVersion(await output(COMMANDS.version())), undefined);
 	});
 
 	it("reads the workspaces", async () => {
-		const packages = readWorkspaces(JSON.parse(await output(COMMANDS.workspaces("fallow"))));
+		const packages = readWorkspaces(JSON.parse(await output(COMMANDS.workspaces())));
 		assert.ok(packages.includes("packages/payments"), packages.join(", "));
 	});
 
 	it("reads the rules of a file, a name with a dash at its start included", async () => {
-		const files = readGuard(
-			JSON.parse(await output(COMMANDS.guard("fallow", ["--config=x.json", "apps/web/src/main.tsx"]))),
-		);
+		const files = readGuard(JSON.parse(await output(COMMANDS.guard(["--config=x.json", "apps/web/src/main.tsx"]))));
 		assert.equal(files?.length, 2);
 	});
 
 	it("reads the contract changes, none here", async () => {
-		const report = readBrief(JSON.parse(await output(COMMANDS.brief("fallow", "main"))));
+		const report = readBrief(JSON.parse(await output(COMMANDS.brief("main"))));
 		assert.equal(report.kind, "delta");
 		assert.deepEqual(report.kind === "delta" && report.changes, []);
 	});

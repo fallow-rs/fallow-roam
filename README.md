@@ -10,7 +10,7 @@ Session A changes the signature of an export. Session B is about to edit a file 
 - **Ask a person.** The edit waits for one of three answers: use the new signature, ask the owner of the change, or keep the old signature.
 - **Off.** Edits never wait. The board still shows the crossings.
 
-One edit can use several changed exports. It then waits one time for all of them.
+One edit can use several changed exports. It then waits one time for each session that changed them.
 
 ## Install
 
@@ -26,7 +26,7 @@ You need:
    pi-roam plugin install git:github.com/fallow-rs/fallow-roam
    ```
 
-2. Install Fallow on the machine where the sessions work: `npm install --global fallow`. An installation in the project (`npm install --save-dev fallow`) works too. The plugin uses the newest one that it finds.
+2. Install Fallow on the machine where the sessions work: `npm install --global fallow`. The plugin runs only the `fallow` on the `PATH`, never one from the project.
 3. In Pi Roam, open the actions of your project (`…`), select **New…** and then **Commons**. All sessions of the project are then in it.
 4. Open **Commons** in the side pane of a session.
 
@@ -64,7 +64,7 @@ Sessions can share one work tree or have a work tree each. With a work tree each
   - When another session uses the same export, a reader can guess the file of the Private session.
   - An agent can test if a path that it knows is affected by a Private change.
   - The `brief` tool shows the whole work tree, so also the changes of a Private session in the same work tree.
-- **The plugin runs the Fallow of the project** when that is the newest one. It never runs a Fallow that is committed to the repository.
+- **The plugin runs only the Fallow on the `PATH`** of the machine. It does not run a Fallow that is installed in the project, because a repository can bring its own program there.
 - The plugin writes nothing to your repository. Fallow keeps its cache in `.fallow`, which git ignores.
 
 ## Demo

@@ -249,7 +249,15 @@ export const CrossingInput = obj({
 export type CrossingInput = Static<typeof CrossingInput>;
 
 export const CrossingRequest = commonsPlugin.request("crossing", {
-	version: 1,
+	version: 2,
+	// Version 1 was about one change, in one work tree.
+	migrate: {
+		input: (old) => ({
+			...{ also: [], apart: false, landed: false, undone: false },
+			...(old as Omit<CrossingInput, "also" | "apart" | "landed" | "undone">),
+		}),
+		answer: (old) => old as { choice: Choice },
+	},
 	input: CrossingInput,
 	answer: obj({ choice: Choice }),
 	answeredBy: { atLeast: participant },
@@ -286,7 +294,15 @@ export const Reply = oneOf("adopt", "proceed");
 export type Reply = Static<typeof Reply>;
 
 export const AskRequest = commonsPlugin.request("ask", {
-	version: 1,
+	version: 2,
+	// Version 1 did not show the held call.
+	migrate: {
+		input: (old) => ({
+			...{ also: [], call: { tool: "edit", excerpt: "" } },
+			...(old as Omit<AskInput, "also" | "call">),
+		}),
+		answer: (old) => old as { reply: Reply },
+	},
 	input: AskInput,
 	answer: obj({ reply: Reply }),
 	answeredBy: { atLeast: participant },

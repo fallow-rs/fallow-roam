@@ -1,5 +1,7 @@
 // End to end, who is on the board (Private and archived sessions), and the agent tools.
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, it } from "node:test";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
 import {
@@ -70,6 +72,59 @@ it("a Private change holds the edit of another session and tells it nothing of t
 		"the aligned crossing",
 	);
 	assert.doesNotMatch(JSON.stringify(board), /quoteRefund|refund\.ts|Secret work/);
+});
+
+it("a session made Private while a card about its change is open: the answer tells nothing of it", async () => {
+	scene = await Scene.start({ gate: "ask", privateSessions: true });
+	const { a } = await changeContract(scene);
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, "Done."]);
+	await scene.send(b);
+	const card = await scene.request("crossing");
+	await scene.boardWhen((now) => now.crossings[0]?.state.kind === "held", "the held crossing");
+	await scene.makePrivate(a);
+	await scene.boardWhen((now) => now.crossings[0]?.changer.name === null, "the Private changer");
+	await scene.answer(card.request, { choice: "adopt" });
+	const text = toolResults(await scene.said(b, "Done.")).join("\n");
+	assert.match(text, /A private session changed/);
+	assert.doesNotMatch(text, /quoteRefund|refund\.ts|Partial refunds/);
+});
+
+it("the rules tool answers for files of several projects of the repository", async () => {
+	const prepare = (folder: string) => {
+		mkdirSync(join(folder, "api"));
+		writeFileSync(join(folder, "api", "package.json"), "{}\n");
+		writeFileSync(join(folder, "api", "x.ts"), "export const x = 1;\n");
+	};
+	scene = await Scene.start({ gate: "off", within: "frontend", prepare });
+	const files = JSON.stringify(["../api/x.ts", DIALOG]);
+	const code = `return JSON.stringify(await tools.fallow__commons__board__rules({ files: ${files} }));`;
+	const session = await scene.session("Check rules", [callAnswer("codemode", { code }), "Done."]);
+	await scene.send(session);
+	const [text] = toolResults(await scene.said(session, "Done."));
+	assert.match(text!, /"api\/x\.ts"/);
+	assert.ok(text!.includes(`"frontend/${DIALOG}"`), text);
+});
+
+it("the packages of the board do not tell the folder where a Private session works", async () => {
+	const prepare = (folder: string) => {
+		mkdirSync(join(folder, "secret-tools"));
+		writeFileSync(join(folder, "secret-tools", "package.json"), "{}\n");
+	};
+	scene = await Scene.start({ gate: "tell", privateSessions: true, within: "frontend", prepare });
+	const path = "../secret-tools/x.ts";
+	const secret = await scene.session(
+		"Secret work",
+		[callAnswer("write", { path, content: "export {};\n" }), "Done."],
+		{
+			private: true,
+		},
+	);
+	await scene.send(secret);
+	await scene.said(secret, "Done.");
+	const { board } = await changeContract(scene);
+	assert.equal(board.strips.length, 2);
+	assert.ok(board.packages.includes("frontend/apps/web"));
+	assert.doesNotMatch(JSON.stringify(board), /secret-tools/);
 });
 
 it("a session made Private leaves the board at once, and an archived one too", async () => {

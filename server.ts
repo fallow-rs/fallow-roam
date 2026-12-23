@@ -13,6 +13,7 @@ import {
 	type FacetHost,
 	type IdOf,
 	invalid,
+	type JsonValue,
 	method,
 	obj,
 	type PersonId,
@@ -40,6 +41,7 @@ import { placeReachNow } from "@earendil-works/pi-roam/v1/server/files";
 import {
 	type AlsoChanged,
 	ASK_WAIT_MS,
+	type AskInput,
 	AskRequest,
 	BoardKind,
 	type Brief,
@@ -60,11 +62,11 @@ import {
 	readBriefSummary,
 	readFailure,
 	readGuard,
+	readVersion,
 	readWorkspaces,
 } from "./fallow/contract-source.ts";
 import { commitsOf, type Git, historyOf } from "./fallow/history.ts";
-import { programOf } from "./fallow/program.ts";
-import { inRoot, joined, projectsOf } from "./fallow/projects.ts";
+import { byProject, inRoot, joined, projectsOf } from "./fallow/projects.ts";
 import { RootQueue } from "./fallow/queue.ts";
 import {
 	BRIEF_LIMIT,
@@ -86,6 +88,7 @@ import {
 	ACTIVE_MS,
 	changesOf,
 	claim,
+	claimsOf,
 	crossingEvent,
 	ensureCrossing,
 	forget,
@@ -108,18 +111,27 @@ type BoardId = IdOf<typeof BoardKind>;
 /** A folder's work tree root, and the git folder that all work trees of its repository share. */
 type Repository = { readonly root: string; readonly repository: string };
 
+/** The settings of version 1, whose default branch was always `main`: now it is the one of the repository. */
+export function settingsFrom(old: JsonValue): Settings {
+	const before = old as Settings;
+	return { ...before, base: before.base === "main" ? "" : before.base };
+}
+
 /** The settings of each Commons. */
 export const SettingsValue = commonsPlugin.thingValue(BoardKind, "settings", {
-	version: 1,
+	version: 2,
 	schema: Settings,
 	empty: DEFAULT_SETTINGS,
+	migrate: settingsFrom,
 });
 
 /** The sessions, roots and crossings of each Commons. */
 export const StoreValue = commonsPlugin.thingValue(BoardKind, "store", {
-	version: 1,
+	version: 2,
 	schema: Store,
 	empty: EMPTY_STORE,
+	// It holds work in progress only: the next edit of each session fills it again.
+	migrate: () => EMPTY_STORE,
 });
 
 /** How long a brief tool waits for the run it asked for. */
@@ -318,22 +330,31 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			if (!held) hold();
 		}
 
+		/** Runs `job`, and holds this engine until it ended. */
+		function toEnd(job: () => Promise<void>): void {
+			void work.run(job);
+			if (!held) hold();
+		}
+
 		/**
-		 * Holds this engine until no run waits or goes on. An engine lives only while someone holds it: without this, the
-		 * run would go when the session's worker stops and no board is open.
+		 * Holds this engine until no run and no other work waits or goes on. An engine lives only while someone holds it:
+		 * without this, a run or an open card would stay behind when the session's worker stops and no board is open.
 		 */
 		function hold(): void {
 			held = true;
 			void runtime.value.host
 				.root(async (ctx) => {
 					await ctx.get(Engine, { thing });
-					await queue.idle();
+					do {
+						await queue.idle();
+						await work.drained();
+					} while (queue.waits);
 				}, BACKGROUND_CONTEXT)
 				.then(
 					() => {
 						held = false;
 						// Asked for right after the last run ended.
-						if (queue.waits) hold();
+						if (queue.waits || work.goesOn) hold();
 					},
 					// The server ends: the root stays marked, and the next engine asks for its run.
 					() => {
@@ -472,7 +493,10 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 						const { base } = settings.value.value;
 						outcome = await analyse(via, key, root, base, ctx, (summary) => briefs.set(key, summary));
 					} catch (error) {
-						outcome = failed(error instanceof Error ? error.message : String(error), "");
+						outcome = failed(
+							"The check stopped with an error.",
+							error instanceof Error ? error.message : String(error),
+						);
 					}
 					// After the end this writes nothing: the root stays marked, and the next engine runs it.
 					await save((current) => ran(current, key, outcome, startedAt, Date.now()));
@@ -556,30 +580,32 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			commits.set(key, history.commits);
 			const known = sameBase ? store.value.value : { ...store.value.value, roots: {} };
 			const measured = measuredFrom(known, key, history.git, Date.now());
-			const claimed = Object.values(store.value.value.sessions).flatMap((row) =>
-				row.root === key ? Object.keys(row.files) : [],
+			const cwdOf = (folder: string) => (folder === "" ? root.root : `${root.root}/${folder}`);
+			// The board shows the packages to everyone: the place of a Private session must not be one of them.
+			const [folders, open] = await Promise.all(
+				(["all", "public"] as const).map((whose) =>
+					projectsOf(gitIn(at, root.root, ctx), claimsOf(store.value.value, key, whose)),
+				) as [Promise<readonly string[]>, Promise<readonly string[]>],
 			);
-			const folders = await projectsOf(gitIn(at, root.root, ctx), claimed);
-			const program = await programOf(gitIn(at, root.root, ctx), root.root, folders);
-			if (program.kind === "failed") return failureOf(program.result);
 			const packages: string[] = [];
-			const projects: { folder: string; summary: BriefSummary }[] = [];
-			for (const folder of folders) {
-				const cwd = folder === "" ? root.root : `${root.root}/${folder}`;
+			for (const folder of open) {
 				const workspaces = await run(
 					at.env,
-					COMMANDS.workspaces(program.path),
-					{ cwd, limit: SMALL_LIMIT, timeout: SMALL_TIMEOUT_MS },
+					COMMANDS.workspaces(),
+					{ cwd: cwdOf(folder), limit: SMALL_LIMIT, timeout: SMALL_TIMEOUT_MS },
 					ctx,
 				);
 				const inside = workspaces.kind === "ok" ? readWorkspaces(parsed(workspaces.stdout)) : [];
 				packages.push(
 					...(inside.length === 0 && folder !== "" ? [folder] : inside.map((one) => inRoot(folder, one))),
 				);
+			}
+			const projects: { folder: string; summary: BriefSummary }[] = [];
+			for (const folder of folders) {
 				const brief = await run(
 					at.env,
-					COMMANDS.brief(program.path, measured.from?.commit ?? history.git.fork),
-					{ cwd, limit: BRIEF_LIMIT, timeout: RUN_TIMEOUT_MS },
+					COMMANDS.brief(measured.from?.commit ?? history.git.fork),
+					{ cwd: cwdOf(folder), limit: BRIEF_LIMIT, timeout: RUN_TIMEOUT_MS },
 					ctx,
 				);
 				if (brief.kind !== "ok") return { ...failureOf(brief), packages };
@@ -590,15 +616,12 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			const summary = joined(projects);
 			const { report } = summary;
 			keep(summary);
-			if (report.kind === "unsupported")
-				return {
-					kind: "status",
-					status: {
-						kind: "unsupported",
-						version: report.version === "unknown" ? program.version : report.version,
-					},
-					packages,
-				};
+			if (report.kind === "unsupported") {
+				const said = await gitIn(at, root.root, ctx)(COMMANDS.version(), SMALL_LIMIT);
+				const installed = said.kind === "ok" ? readVersion(said.stdout) : undefined;
+				const version = report.version === "unknown" ? (installed ?? "unknown") : report.version;
+				return { kind: "status", status: { kind: "unsupported", version }, packages };
+			}
 			if (report.kind === "invalid") return { ...failed(`Fallow's brief: ${report.reason}.`, ""), packages };
 			return {
 				kind: "delta",
@@ -701,7 +724,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			for (const [request, session] of cards) {
 				if (asks && held.has(request)) continue;
 				cards.delete(request);
-				void work.run(() => closeCard(request, session));
+				toEnd(() => closeCard(request, session));
 			}
 		}
 
@@ -910,7 +933,17 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 						const also = changesOf(next, changer)
 							.filter((one) => keys.includes(changeKey(next.salt, changer, one.file, one.export)))
 							.map((one) => ({ export: one.export, before: one.before, after: one.after }));
-						question = { crossing, changer, file, export: exported, before, after, also, excerpt };
+						question = {
+							crossing,
+							changer,
+							file,
+							export: exported,
+							before,
+							after,
+							also,
+							excerpt,
+							private: cross.private,
+						};
 					}
 					return next;
 				}, ctx);
@@ -936,42 +969,39 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					return path === undefined ? [] : [path];
 				});
 				if (paths.length === 0) return { run: "ok", message: "None of the files is in the repository.", files: [] };
-				const git = gitIn(at, root, ctx);
-				const [folder = ""] = await projectsOf(git, paths);
-				const inside = paths.flatMap((path) =>
-					folder === "" ? [path] : path.startsWith(`${folder}/`) ? [path.slice(folder.length + 1)] : [],
-				);
-				const result = await exclusive(rootKey(where.machine, root), async () => {
-					const program = await programOf(git, root, [folder]);
-					if (program.kind === "failed") return program.result;
-					const cwd = folder === "" ? root : `${root}/${folder}`;
-					const options = { cwd, limit: SMALL_LIMIT, timeout: RUN_TIMEOUT_MS };
-					return run(at.env, COMMANDS.guard(program.path, inside), options, ctx);
-				});
-				if (result.kind === "not-installed")
-					return { run: "no-fallow", message: "Fallow is not installed on the machine.", files: [] };
-				if (result.kind !== "ok") {
-					const failure = failureOf(result);
-					return {
-						run: "failed",
-						message: failure.status.kind === "failed" ? failure.status.message : "Fallow failed.",
-						files: [],
-					};
+				const projects = await byProject(gitIn(at, root, ctx), paths);
+				const rules: Rules["files"] = [];
+				for (const [folder, inProject] of projects) {
+					const inside = inProject.map((path) => (folder === "" ? path : path.slice(folder.length + 1)));
+					const result = await exclusive(rootKey(where.machine, root), () => {
+						const cwd = folder === "" ? root : `${root}/${folder}`;
+						const options = { cwd, limit: SMALL_LIMIT, timeout: RUN_TIMEOUT_MS };
+						return run(at.env, COMMANDS.guard(inside), options, ctx);
+					});
+					if (result.kind === "not-installed")
+						return { run: "no-fallow", message: "Fallow is not installed on the machine.", files: [] };
+					if (result.kind !== "ok") {
+						const failure = failureOf(result);
+						return {
+							run: "failed",
+							message: failure.status.kind === "failed" ? failure.status.message : "Fallow failed.",
+							files: [],
+						};
+					}
+					const read = readGuard(parsed(result.stdout));
+					if (read === undefined)
+						return { run: "failed", message: "Fallow's rules have an unknown shape.", files: [] };
+					rules.push(
+						...read.map((file) => ({
+							...file,
+							path: inRoot(folder, file.path),
+							allowedZones: [...file.allowedZones],
+							forbiddenCalls: [...file.forbiddenCalls],
+							notes: [...file.notes],
+						})),
+					);
 				}
-				const read = readGuard(parsed(result.stdout));
-				if (read === undefined)
-					return { run: "failed", message: "Fallow's rules have an unknown shape.", files: [] };
-				return {
-					run: "ok",
-					message: read.length === 0 ? "No rules for these files." : "",
-					files: read.map((file) => ({
-						...file,
-						path: inRoot(folder, file.path),
-						allowedZones: [...file.allowedZones],
-						forbiddenCalls: [...file.forbiddenCalls],
-						notes: [...file.notes],
-					})),
-				};
+				return { run: "ok", message: rules.length === 0 ? "No rules for these files." : "", files: rules };
 			},
 			brief: async ({ session, where }, ctx) => {
 				const at = await machineOf(session, where.machine, ctx);
@@ -1004,7 +1034,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		 */
 		function ask(question: Question, session: string): void {
 			const { crossing } = question;
-			void work.run(async () => {
+			toEnd(async () => {
 				const ctx = live;
 				if (ctx === undefined) return;
 				let request = "";
@@ -1028,26 +1058,13 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		async function raiseQuestion(question: Question, session: string, ctx: Ctx<PiRoamPrincipal>): Promise<string> {
 			const value = store.value.value;
 			const person = value.sessions[question.changer]?.person ?? null;
-			const consumer = value.sessions[session];
-			const hidden = consumer?.private === true;
+			if (value.crossings[question.crossing] === undefined) throw new Error("The crossing is gone.");
 			const raised = await raiseAsServer(
 				things,
 				AskRequest,
 				{
 					workspace: question.changer as WorkspaceId,
-					input: {
-						consumer: {
-							letter: consumer?.letter ?? "?",
-							name: hidden ? null : (consumer?.name ?? ""),
-							person: hidden ? null : (consumer?.person?.name ?? null),
-						},
-						file: hidden ? "" : question.file,
-						export: question.export,
-						before: question.before,
-						after: question.after,
-						also: [...question.also],
-						call: { tool: "edit", excerpt: hidden ? "" : question.excerpt },
-					},
+					input: questionInput(question, value.sessions[session]),
 					why: "",
 					by: { kind: "thing", thing: id as ThingId },
 					// The held call waits no longer than this.
@@ -1101,14 +1118,34 @@ function gateEvent(store: Store, row: CrossingRow, cross: Cross, at: number): St
 type Sides = Pick<CrossingRow, "before" | "after">;
 
 /** What the owner of a change is asked: values of the crossing at the moment of the answer. */
-type Question = Sides & {
+export type Question = Sides & {
 	readonly crossing: string;
 	readonly changer: string;
 	readonly file: string;
 	readonly export: string;
 	readonly also: readonly AlsoChanged[];
 	readonly excerpt: string;
+	/** Whether the session that asks was Private at the answer. */
+	readonly private: boolean;
 };
+
+/** What the owner sees of the question. Nothing of the session that asks, unless the store knows it as a public one. */
+export function questionInput(question: Question, consumer: Store["sessions"][string] | undefined): AskInput {
+	const shown = consumer !== undefined && !consumer.private && !question.private ? consumer : undefined;
+	return {
+		consumer: {
+			letter: consumer?.letter ?? "?",
+			name: shown?.name ?? null,
+			person: shown?.person?.name ?? null,
+		},
+		file: shown === undefined ? "" : question.file,
+		export: question.export,
+		before: question.before,
+		after: question.after,
+		also: [...question.also],
+		call: { tool: "edit", excerpt: shown === undefined ? "" : question.excerpt },
+	};
+}
 
 /**
  * Which of the sessions that edited a file wrote `change`: the one whose calls have the most of its new words. A tie
@@ -1168,7 +1205,7 @@ function failureOf(result: Exclude<RunResult, { kind: "ok" }>): Extract<RunOutco
 		case "too-large":
 			return failed(`Fallow's output is larger than ${Math.round(result.limit / 1024 / 1024)} MiB.`, "");
 		case "error":
-			return failed(result.message, "");
+			return failed("Fallow did not start.", result.message);
 	}
 }
 

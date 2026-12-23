@@ -6,7 +6,7 @@ import { after, before, it } from "node:test";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import { type Browser, type PagePerson, PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { addressOf, BOARD, openBrowser } from "../demo/browser.ts";
-import { changeContract, EDIT_DIALOG_NEW, EDIT_DIALOG_OLD, Scene } from "./scene.ts";
+import { CHANGE_CONTRACT, changeContract, EDIT_DIALOG_NEW, EDIT_DIALOG_OLD, Scene } from "./scene.ts";
 
 const TOUCH_MIN = 44;
 
@@ -73,4 +73,37 @@ it("the buttons of both cards are at least 44 px high, and the board opens the q
 	await browser.settled(link);
 	await browser.evaluate(`document.querySelector(${JSON.stringify(link)}).click()`);
 	await browser.wait(`document.querySelector('[data-commons-card="ask"] button') !== null`);
+});
+
+/** The boxes in `scope` that their text is wider than. */
+const overflows = (scope: string) =>
+	`[...document.querySelectorAll(${JSON.stringify(`${scope}, ${scope} button, ${scope} button span`)})]
+		.filter((one) => one.scrollWidth > one.clientWidth + 1 && getComputedStyle(one).display !== "inline")
+		.map((one) => one.textContent.trim().slice(0, 40))`;
+
+it("a long name of a person and of a session stays inside the card and the board", async () => {
+	const long = await Scene.start({ gate: "ask" });
+	try {
+		const person = await long.person(`Mira${"a".repeat(65)}`);
+		const a = await long.session("Refunds", [CHANGE_CONTRACT, "Done."]);
+		await long.send(a, "Go.", person);
+		await long.said(a, "Done.");
+		await long.boardWhen((now) => now.strips.some((strip) => strip.changed.includes("quoteRefund")), "the change");
+		const b = await long.session(`Dialog${"b".repeat(90)}`, [EDIT_DIALOG_OLD, "Done."]);
+		await long.send(b);
+		await long.request("crossing");
+		for (const [piece, scope] of [
+			["", "[data-commons-card]"],
+			[BOARD, "[data-commons-strip]"],
+		] as const) {
+			const browser = await openBrowser(long, long.owner, { ...PHONE, width: 390 });
+			browsers.push(browser);
+			await browser.open(await addressOf(long, b, piece));
+			await browser.wait(`document.querySelector(${JSON.stringify(`${scope} button`)}) !== null`);
+			await browser.settled(scope);
+			assert.deepEqual(await browser.evaluate(overflows(scope)), [], scope);
+		}
+	} finally {
+		await long.close();
+	}
 });

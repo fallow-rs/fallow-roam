@@ -107,3 +107,16 @@ it("a workspace in a folder of the repository: the edit of another package is he
 	assert.doesNotMatch(second!, /blocked/);
 	await scene.boardWhen((now) => now.crossings.some((row) => row.state.kind === "aligned"), "the aligned crossing");
 });
+
+it("a brief before the first edit in a new work tree: the edit is held", async () => {
+	scene = await Scene.start({ gate: "tell" });
+	const folder = scene.workTree("dialog");
+	await changeContract(scene);
+	const code = "return JSON.stringify(await tools.fallow__commons__board__brief({}));";
+	const script = [callAnswer("codemode", { code }), EDIT_DIALOG_OLD, "Done."];
+	const b = await scene.session("Refund dialog copy", script, { folder });
+	await scene.send(b);
+	const [brief, edit] = toolResults(await scene.said(b, "Done."));
+	assert.match(brief!, /"run":"ok"/);
+	assert.match(edit!, /changed the contract of/);
+});

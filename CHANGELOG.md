@@ -3,11 +3,11 @@
 ### Added
 
 - The strip board: a side pane that shows each session, the files that it changed, the files that its change affects, and the crossings between sessions.
-- The gate before `edit` and `write`: it tells the agent the new signature, or asks a person. One hold is for all changed exports that the edit uses.
+- The gate before `edit` and `write`: it tells the agent the new signature, or asks a person. One hold is for all exports that one session changed and that the edit uses.
 - The card for an edit on hold, in the session and in the Inbox: use the new signature, ask the owner, or keep the old one.
 - A note to an agent that edited a file before the export changed.
 - The merge order of the sessions, on the board and in the chip of the session.
 - Work trees: the agent learns whether the change is in its own work tree, comes with a merge, or is merged already.
-- Workspaces in a folder of the repository, and a Fallow that is installed in the project.
+- Workspaces in a folder of the repository.
 - The agent tools `reach`, `crossings`, `rules` and `brief`.
 - A demo that plays the scene with a test model.

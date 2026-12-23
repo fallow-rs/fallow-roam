@@ -13,10 +13,10 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { type KindServer, kindServer, type PagePerson, refused, within } from "@earendil-works/pi-roam/v1/testing";
-import { BoardKind } from "../contract.ts";
+import { AskRequest, BoardKind, CrossingRequest } from "../contract.ts";
 import { DEFAULT_SETTINGS } from "../model/schemas.ts";
 import { commonsPlugin } from "../plugin.ts";
-import commonsServer from "../server.ts";
+import commonsServer, { settingsFrom } from "../server.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -123,5 +123,24 @@ describe("the settings", () => {
 			assert.deepEqual(board.strips, []);
 			assert.deepEqual(board.status, { run: { kind: "idle" }, ranAt: null, running: false, dirtySince: null });
 		});
+	});
+});
+
+describe("data of version 1", () => {
+	const contract = { export: "quoteRefund", before: "a", after: "b" };
+
+	it("keeps the settings, and takes the default branch of the repository for the old default", () => {
+		const old = { ...DEFAULT_SETTINGS, gate: "ask", base: "main" };
+		assert.deepEqual(settingsFrom(old), { ...old, base: "" });
+		assert.equal(settingsFrom({ ...old, base: "develop" }).base, "develop");
+	});
+
+	it("reads an open card and an open question", () => {
+		const changer = { letter: "A", name: "Refunds", person: "Mira" };
+		const call = { tool: "edit", file: "web/x.ts", excerpt: "" };
+		const card = { changer, ...contract, changedFile: "p/refund.ts", line: 7, others: 1, call, askable: true };
+		assert.partialDeepStrictEqual(CrossingRequest.inputAt(card, 1), { ...card, also: [], landed: false });
+		const question = { consumer: { ...changer, letter: "B" }, file: "web/x.ts", ...contract };
+		assert.partialDeepStrictEqual(AskRequest.inputAt(question, 1), { ...question, also: [] });
 	});
 });

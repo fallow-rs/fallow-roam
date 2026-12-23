@@ -10,6 +10,7 @@ import { changeKey, contractKey } from "../model/keys.ts";
 import { normalize, repoPath, rootKey } from "../model/paths.ts";
 import { DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
 import {
+	ACTIVE_MS,
 	changesOf,
 	claim,
 	crossingEvent,
@@ -17,6 +18,7 @@ import {
 	ensureCrossing,
 	forget,
 	letterOf,
+	newRoot,
 	ran,
 	started,
 } from "../model/store.ts";
@@ -190,6 +192,27 @@ describe("claims and runs", () => {
 		assert.equal(store.roots[KEY]?.changes.length, 1);
 		assert.equal(store.roots[KEY]?.dirtySince, 21);
 		assert.equal(Object.values(store.crossings)[0]?.stale, true);
+	});
+
+	it("stays marked for a new run after an edit during the run, also when it was marked before", () => {
+		const running = started(claimed(EMPTY_STORE, "sa", CHANGE.file, 1), KEY, 2);
+		const store = claimed(running, "sb", "README.md", 3);
+		const outcome = { kind: "delta", version: "4.0.0", complete: true, changes: [], packages: [] } as const;
+		assert.equal(ran(store, KEY, outcome, 2, 4).roots[KEY]?.dirtySince, 3);
+		assert.equal(ran(running, KEY, outcome, 2, 4).roots[KEY]?.dirtySince, null);
+	});
+
+	it("keeps a work tree with no edit yet for a time: a session can know it from a brief", () => {
+		const tree = rootKey("m1", "/work/tree");
+		const store = scene();
+		const known = {
+			...store,
+			roots: { ...store.roots, [tree]: newRoot("m1", "/work/tree", `${ROOT}/.git`) },
+		};
+		const outcome = { kind: "delta", version: "4.0.0", complete: true, changes: [], packages: [] } as const;
+		const briefed = ran(started(known, tree, 20), tree, outcome, 20, 21);
+		assert.ok(tree in briefed.roots);
+		assert.ok(!(tree in delta(briefed, [CHANGE], 22 + ACTIVE_MS).roots), "not for ever");
 	});
 
 	it("makes a crossing for the gate before the consumer claims the file", () => {

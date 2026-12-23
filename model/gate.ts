@@ -61,7 +61,12 @@ const ENTRIES_MAX = 10;
  * Decides a call of the session that `index` was made for: hold it for a contract that this conversation did not get,
  * else pass. A conversation gets a contract one time, whatever the number of files that use it.
  */
-export function decide(index: GateIndex, call: GateCall): GateDecision {
+export function decide(
+	index: GateIndex,
+	call: GateCall,
+	/** Whether the agent read about the change already, which the index may not show yet. */
+	read: (entry: IndexEntry) => boolean = () => false,
+): GateDecision {
 	if (index.mode === "off") return { kind: "pass", why: "off" };
 	const root = rootOf(index.roots, call.machine, call.folder);
 	const file = root === undefined ? undefined : repoPath(root.root, call.folder, call.path);
@@ -75,7 +80,7 @@ export function decide(index: GateIndex, call: GateCall): GateDecision {
 		if (!change.supported || change.repository !== root.repository || !reaches(change, file)) continue;
 		const entry = entryOf(change, file, root.tree);
 		const crossing = crossingOf(index, change.key);
-		if (crossing?.told.includes(call.conversation)) told.push(entry);
+		if (crossing?.told.includes(call.conversation) || read(entry)) told.push(entry);
 		else if (crossing?.state === "proceeded" || crossing?.state === "settled") decided = true;
 		else {
 			const how = index.mode === "ask" && (crossing === undefined || undecided(crossing.state)) ? "ask" : "tell";
@@ -106,16 +111,19 @@ function reaches(entry: IndexChange, file: string): boolean {
 export type Standing =
 	/** The contract is the one that the decision is about. */
 	| { readonly kind: "same" }
-	/** The contract changed again: `entry` has the newest one. */
+	/** The contract changed again, or its session became Private or public: `entry` is the change as it is now. */
 	| { readonly kind: "newer"; readonly entry: IndexEntry }
 	/** The change is gone, or no longer reaches the file. */
 	| { readonly kind: "gone" };
+
+/** Whether the change is of a Private session: the entry then has no name, no path and no code. */
+export const isPrivate = ({ changer }: Pick<IndexEntry, "changer">): boolean => changer.name === null;
 
 /** What the index says now about the change `entry` of a held call on `file`. */
 export function standing(index: GateIndex, entry: IndexEntry, file: string): Standing {
 	const now = index.changes.find((one) => one.key === entry.key);
 	if (now === undefined || !reaches(now, file)) return { kind: "gone" };
-	if (now.contract === entry.contract) return { kind: "same" };
+	if (now.contract === entry.contract && isPrivate(now) === isPrivate(entry)) return { kind: "same" };
 	return { kind: "newer", entry: { ...entryOf(now, file, now.tree), apart: entry.apart } };
 }
 
@@ -305,6 +313,19 @@ export function changedAgain(entry: IndexEntry, path: string): string {
 		paused(oneLine(path, PATH_MAX)),
 		`${capital(sessionName(entry.changer))} changed the contract again while a person was asked about it.`,
 		"Send the edit again: Fallow Commons then asks about the newest contract.",
+	].join("\n");
+}
+
+/**
+ * The reason the agent gets when the card about its call closed, and another session changed a contract that the file
+ * uses too: the card was not about that one.
+ */
+export function alsoReached(entry: IndexEntry, path: string): string {
+	return [
+		paused(oneLine(path, PATH_MAX)),
+		"The question about this edit is closed, and the edit can stay as it is for that one.",
+		`But ${sessionName(entry.changer)} changed a contract that the file uses too.`,
+		"Send the same edit again: Fallow Commons then asks about that contract.",
 	].join("\n");
 }
 

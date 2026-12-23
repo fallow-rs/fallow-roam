@@ -17,11 +17,13 @@ import { RequestSettled, type RequestSettledValue, type SignalKey } from "@earen
 import { ASK_WAIT_MS, type Choice, type Cross, type CrossingInput, type GateEvent } from "./contract.ts";
 import {
 	alreadyAsked,
+	alsoReached,
 	briefFor,
 	changedAgain,
 	crossingOf,
 	decide,
 	type IndexEntry,
+	isPrivate,
 	lateNews,
 	noteFor,
 	standing,
@@ -160,7 +162,7 @@ export async function beforeEdit(
 	try {
 		held = await awaitWithContext(api.kept<Stage>(STAGE, bounded), bounded);
 		const answer = await awaitWithContext(
-			held === undefined ? decideCall(env, call, api, bounded) : again(env, held, api, bounded),
+			held === undefined ? decideCall(env, call, api, bounded) : again(env, held, call, api, bounded),
 			bounded,
 		);
 		if (held !== undefined) env.stumbles.delete(held.request);
@@ -178,6 +180,21 @@ function inTime(context: Context): void {
 }
 
 async function decideCall(env: Env, call: GateCall, api: GateApi, context: Context): Promise<GateAnswer | undefined> {
+	const found = await crossed(env, call, api, context);
+	if (found === undefined || "block" in found) return found;
+	const { hold, how } = found;
+	if (eachOf(hold).some(({ entry }) => env.asking.has(toldKey(api.conversation, entry))))
+		return { block: alreadyAsked(hold.file) };
+	return how === "tell" ? tell(env, hold, api.conversation, context) : ask(env, hold, call, api, context);
+}
+
+/** What `call` crosses that its conversation did not read about, or the answer for a call written before it could. */
+async function crossed(
+	env: Env,
+	call: GateCall,
+	api: GateApi,
+	context: Context,
+): Promise<{ readonly block: string } | { readonly hold: Hold; readonly how: "ask" | "tell" } | undefined> {
 	const commons = env.commons();
 	if (commons === undefined) return undefined;
 	const path = typeof call.arguments.path === "string" ? call.arguments.path : "";
@@ -190,33 +207,38 @@ async function decideCall(env: Env, call: GateCall, api: GateApi, context: Conte
 	if (place === undefined) return undefined;
 	const roots = await rootsFor(env, index, place);
 	inTime(context);
-	const decision = decide({ ...index, roots }, { conversation, ...place, path });
+	const decision = decide(
+		{ ...index, roots },
+		{ conversation, ...place, path },
+		(entry) => env.told.get(toldKey(conversation, entry)) === "read",
+	);
 	if (decision.kind === "pass") {
 		if (decision.why !== "told") return undefined;
 		return unread(env, conversation, decision.entries, decision.file);
 	}
-	const { file, root, how } = decision;
-	const all = [decision.entry, ...decision.also];
+	const { file, root, how, entry, also } = decision;
 	// Told, and the index does not have it yet.
-	const sent = unread(env, conversation, all, file);
+	const sent = unread(env, conversation, [entry, ...also], file);
 	if (sent !== undefined) return sent;
-	const [entry, ...also] = all.filter((one) => !env.told.has(toldKey(conversation, one)));
-	if (entry === undefined) return undefined;
-	if ([entry, ...also].some((one) => env.asking.has(toldKey(conversation, one)))) return { block: alreadyAsked(file) };
 	const hold: Hold = {
 		file,
 		root,
 		machine: place.machine,
 		entry,
-		also,
+		also: [...also],
 		call: callKey(call.name, call.arguments),
 		excerpt: excerptOf(call),
 	};
-	return how === "tell" ? tell(env, hold, conversation, context) : ask(env, hold, call, api, context);
+	return { hold, how };
 }
 
 /** Holds a call that the agent wrote before it could read what the gate told about `entries`. */
-function unread(env: Env, conversation: string, entries: readonly IndexEntry[], file: string): GateAnswer | undefined {
+function unread(
+	env: Env,
+	conversation: string,
+	entries: readonly IndexEntry[],
+	file: string,
+): { block: string } | undefined {
 	const sent = entries.filter((entry) => env.told.get(toldKey(conversation, entry)) === "sent");
 	const [first, ...others] = sent.filter((entry) => entry.changer.session === sent[0]?.changer.session);
 	return first === undefined ? undefined : { block: briefFor(first, file, "tell", others) };
@@ -356,7 +378,7 @@ async function ask(env: Env, hold: Hold, call: GateCall, api: GateApi, context: 
 		void raising?.then(({ request }) => env.withdraw(request)).catch(() => {});
 		throw error;
 	}
-	if (!open) return again(env, stage, api, context);
+	if (!open) return again(env, stage, call, api, context);
 	// The server refuses a hold on a contract that is not the newest one: the call then wakes, and looks again.
 	void note(env, hold, api.conversation, { kind: "hold", request: stage.request }).then((state) => {
 		if (state === null) void close(env, stage.request);
@@ -370,7 +392,7 @@ async function ask(env: Env, hold: Hold, call: GateCall, api: GateApi, context: 
  */
 function cardOf({ entry, also, file, excerpt }: Hold, call: GateCall, person: Person | null): CrossingInput {
 	const { changer } = entry;
-	const hidden = changer.name === null;
+	const hidden = isPrivate(entry);
 	const owner = entry.owner !== null && entry.owner === person?.person ? null : changer.person;
 	return {
 		changer: { letter: changer.letter, name: changer.name, person: owner },
@@ -403,16 +425,22 @@ async function close(env: Env, request: string): Promise<void> {
  */
 async function undecided(env: Env, hold: Hold, api: GateApi, context: Context): Promise<GateAnswer | undefined> {
 	const now = standingOf(env, hold);
-	if (now.kind === "newer") return { block: changedAgain(now.entry, hold.file) };
+	if (now.kind === "newer") return askAgain(env, hold, now.entry, api);
 	const left = now.kind === "gone" ? standingAlso(env, hold) : [];
-	if (left[0] !== undefined) return { block: changedAgain(left[0], hold.file) };
+	if (left[0] !== undefined) return askAgain(env, hold, left[0], api);
 	if (now.kind === "same" && env.commons()?.index.mode === "tell") {
 		// First the crossing is open again: only an open one can be told.
-		await within(note(env, hold, api.conversation, { kind: "stopped" }), ANSWER_MS);
+		void note(env, hold, api.conversation, { kind: "stopped" });
 		return tell(env, hold, api.conversation, context);
 	}
-	await facts(env, eachOf(hold), api.conversation, { kind: "released" });
+	facts(env, eachOf(hold), api.conversation, { kind: "released" });
 	return undefined;
+}
+
+/** Sends the call back, because `entry` is not what the card was about. The crossing waits for that card no more. */
+function askAgain(env: Env, hold: Hold, entry: IndexEntry, api: GateApi): GateAnswer {
+	void note(env, hold, api.conversation, { kind: "stopped" });
+	return { block: changedAgain(entry, hold.file) };
 }
 
 /** After a call that failed: when a person stopped it while it waited, its card closes and the crossing is open again. */
@@ -428,13 +456,28 @@ export async function afterFailure(env: Env, api: GateApi, context: Context): Pr
 }
 
 /** A pass after the gate held the call. Until the call goes on, no other call raises a card for the same contract. */
-async function again(env: Env, stage: Stage, api: GateApi, context: Context): Promise<GateAnswer | undefined> {
+async function again(
+	env: Env,
+	stage: Stage,
+	call: GateCall,
+	api: GateApi,
+	context: Context,
+): Promise<GateAnswer | undefined> {
 	if (env.commons() === undefined) throw new Error("fallow: the Commons is not here now");
-	const answer = await answerOf(env, stage, api, context);
+	const answer = (await answerOf(env, stage, api, context)) ?? (await others(env, call, api, context));
 	for (const key of keysOf(stage.hold, api.conversation))
 		if (answer?.sleep === undefined) env.asking.delete(key);
 		else env.asking.add(key);
 	return answer;
+}
+
+/** What still holds a call whose card lets it go: a card is about the changes of one session, and of ten at most. */
+async function others(env: Env, call: GateCall, api: GateApi, context: Context): Promise<GateAnswer | undefined> {
+	const found = await crossed(env, call, api, context);
+	if (found === undefined || "block" in found) return found;
+	const { hold, how } = found;
+	// The task of a call keeps one card. The next one is for the edit that the agent sends again.
+	return how === "tell" ? tell(env, hold, api.conversation, context) : { block: alsoReached(hold.entry, hold.file) };
 }
 
 /** A pass of a held call that could not look: it looks again soon, or goes when it could not for too long. */
@@ -457,26 +500,34 @@ async function answerOf(env: Env, stage: Stage, api: GateApi, context: Context):
 	const { hold } = stage;
 	const settled = await api.settled(stage.request, context);
 	inTime(context);
-	if (settled === undefined) return { sleep: { signals: [RequestSettled.key(stage.request)] } };
+	if (settled === undefined) {
+		// The server closes a card that nobody has to answer any more. A server that stopped before it did leaves it open.
+		if (standingOf(env, hold).kind !== "same" || env.commons()?.index.mode !== "ask") void close(env, stage.request);
+		return { sleep: { signals: [RequestSettled.key(stage.request)] } };
+	}
 	const choice = choiceOf(settled);
 	if (choice === undefined) return undecided(env, hold, api, context);
 	const now = standingOf(env, hold);
 	const also = standingAlso(env, hold);
-	if (now.kind === "gone") return also[0] === undefined ? undefined : { block: changedAgain(also[0], hold.file) };
+	if (now.kind === "gone") return also[0] === undefined ? undefined : askAgain(env, hold, also[0], api);
 	// Only its owner can say something about a Private change.
-	const owner = choice === "ask" || hold.entry.changer.name === null;
-	const shown = new Set(eachOf(hold).map(({ entry }) => entry.contract));
-	const newer = [now.kind === "newer" ? now.entry : hold.entry, ...also].filter((one) => !shown.has(one.contract));
-	if (newer[0] !== undefined) {
-		if (owner || choice !== "adopt") return { block: changedAgain(newer[0], hold.file) };
+	const owner = choice === "ask" || isPrivate(hold.entry);
+	const shownAs = (entry: IndexEntry) => `${entry.contract}|${isPrivate(entry)}`;
+	const shown = new Set(eachOf(hold).map(({ entry }) => shownAs(entry)));
+	const isNew = (entry: IndexEntry) => !shown.has(shownAs(entry));
+	const newest: Hold = { ...hold, entry: now.kind === "newer" ? now.entry : hold.entry, also };
+	const newer = [newest.entry, ...also].find(isNew);
+	if (newer !== undefined) {
+		// The session became Private: the card says more than this one may know, and only the owner can decide now.
+		if (owner || choice !== "adopt" || isPrivate(newer)) return askAgain(env, hold, newer, api);
 		// A person chose their contract: the agent gets the newest one, not the one of the card.
-		const newest: Hold = { ...hold, entry: now.kind === "newer" ? now.entry : hold.entry, also };
-		await facts(env, eachOf(newest), conversation, { kind: "tell" });
+		for (const one of eachOf(newest))
+			fact(env, one, conversation, isNew(one.entry) ? { kind: "tell" } : { kind: "answer", choice, by: "a person" });
 		return { block: briefFor(newest.entry, newest.file, "newer", also) };
 	}
 	const decided: Hold = { ...hold, also };
 	if (owner) return waitForOwner(env, decided, api, context);
-	await facts(env, eachOf(decided), conversation, { kind: "answer", choice, by: "a person" });
+	facts(env, eachOf(decided), conversation, { kind: "answer", choice, by: "a person" });
 	return choice === "adopt" ? { block: briefFor(hold.entry, hold.file, "adopt", also) } : undefined;
 }
 
@@ -507,7 +558,7 @@ async function waitForOwner(env: Env, hold: Hold, api: GateApi, context: Context
 		if (state !== "asked") await within(note(env, hold, conversation, asks), ANSWER_MS);
 		return { sleep: { until: Math.min(api.now() + ASK_POLL_MS, until) } };
 	}
-	await fact(env, hold, conversation, { kind: waiting || off ? "released" : "told" });
+	fact(env, hold, conversation, { kind: waiting || off ? "released" : "told" });
 	// The reply of the owner counts for the other changes too.
 	const reply: GateEvent =
 		state === "adopting"
@@ -515,7 +566,7 @@ async function waitForOwner(env: Env, hold: Hold, api: GateApi, context: Context
 			: state === "proceeded"
 				? { kind: "answer", choice: "proceed", by: "the owner" }
 				: { kind: "released" };
-	await facts(env, eachOf(hold).slice(1), conversation, reply);
+	facts(env, eachOf(hold).slice(1), conversation, reply);
 	return state === "adopting" ? { block: briefFor(hold.entry, hold.file, "adopt", hold.also) } : undefined;
 }
 
@@ -540,14 +591,17 @@ function standingOf(env: Env, hold: Hold): ReturnType<typeof standing> {
 	return index === undefined ? { kind: "same" } : standing(index, hold.entry, hold.file);
 }
 
-/** Marks the contract told in this worker, and sends what happened. The answer changes nothing for the call. */
-async function fact(env: Env, hold: Hold, conversation: string, event: GateEvent): Promise<void> {
+/**
+ * Marks the contract told in this worker, and sends what happened. The call does not wait for the server: a decision is
+ * known here, and a slow answer must not undo it.
+ */
+function fact(env: Env, hold: Hold, conversation: string, event: GateEvent): void {
 	env.told.set(toldKey(conversation, hold.entry), "read");
-	await within(note(env, hold, conversation, event), ANSWER_MS);
+	void note(env, hold, conversation, event);
 }
 
-async function facts(env: Env, holds: readonly Hold[], conversation: string, event: GateEvent): Promise<void> {
-	await Promise.all(holds.map((hold) => fact(env, hold, conversation, event)));
+function facts(env: Env, holds: readonly Hold[], conversation: string, event: GateEvent): void {
+	for (const hold of holds) fact(env, hold, conversation, event);
 }
 
 /** Sends what happened, a few times when the server does not take it. It never rejects. `null`: the server refused it. */

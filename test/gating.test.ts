@@ -259,7 +259,7 @@ describe("a decision about an earlier contract", () => {
 			await one.edit();
 			one.seen.index = indexWith(V2, "ask");
 			assert.match((await one.answered(choice)).answer?.block ?? "", /changed the contract again while a person/);
-			assert.deepEqual(one.kinds(), ["hold"], "the earlier decision is not reported");
+			assert.deepEqual(one.kinds(), ["hold", "stopped"], "the earlier decision is not reported");
 			one.seen.memos.clear();
 			assert.ok((await one.edit()).answer?.sleep, "a new card");
 			assert.equal(one.seen.cards.at(-1)?.after, V2.after);
@@ -373,6 +373,89 @@ describe("an edit that uses several changed exports", () => {
 		one.seen.index = indexWith([FEE, TAX], "ask");
 		assert.match((await one.answered("adopt")).answer?.block ?? "", /Send the edit again/);
 	});
+});
+
+describe("a decision that the server takes slowly", () => {
+	it("still counts: the reports of several changes do not add up past the bound", async () => {
+		const one = worker("ask", {
+			cross: async ({ event }) => {
+				if (event.kind === "tell" || event.kind === "told") await sleep(450);
+				return { state: "adopting" };
+			},
+		});
+		one.seen.index = indexWith([V1, { ...V1, export: "feeOf" }], "ask");
+		await one.edit();
+		assert.ok((await one.answered("ask")).answer?.sleep);
+		const { key: change, changer: other, export: exported, before, after } = one.seen.index.changes[0]!;
+		const row = { role: "consumer", change, other, export: exported, before, after } as const;
+		one.seen.index = {
+			...one.seen.index,
+			crossings: [{ ...row, state: "adopting", told: [], untold: [], files: [DIALOG] }],
+		};
+		const { answer, ms } = await one.edit();
+		assert.match(answer?.block ?? "", /A person decided: follow the new contracts/);
+		assert.ok(ms < 200, `${Math.round(ms)} ms`);
+		await sleep(500);
+	});
+});
+
+describe("a file that uses the changes of two sessions", () => {
+	const both = (mode: GateMode): GateIndex => {
+		const index = indexWith([V1, { ...V1, export: "feeOf" }], mode);
+		const [first, other] = index.changes;
+		return { ...index, changes: [first!, { ...other!, changer: { ...other!.changer, session: "sc", letter: "C" } }] };
+	};
+
+	it("ask: a card is about one session, so the edit that goes on is held for the other one", async () => {
+		const one = worker("ask");
+		one.seen.index = both("ask");
+		await one.edit();
+		assert.match((await one.answered("proceed")).answer?.block ?? "", /But session C .* changed a contract/);
+		one.seen.memos.clear();
+		one.seen.settled = undefined;
+		assert.ok((await one.edit()).answer?.sleep, "the edit that is sent again gets a card");
+		assert.deepEqual(
+			one.seen.cards.map((card) => card.changer.letter),
+			["A", "C"],
+		);
+		assert.equal((await one.answered("proceed")).answer, undefined, "both are decided");
+	});
+
+	it("tell: the agent gets the second one after it read the first one", async () => {
+		const one = worker("tell");
+		one.seen.index = both("tell");
+		assert.match((await one.edit()).answer?.block ?? "", /quoteRefund/);
+		readNow(one.env, "1");
+		assert.match((await one.edit()).answer?.block ?? "", /feeOf/);
+		readNow(one.env, "1");
+		assert.equal((await one.edit()).answer, undefined);
+	});
+});
+
+describe("a session that becomes Private while a card about its change is open", () => {
+	for (const choice of ["adopt", "proceed", "ask"])
+		it(`"${choice}" gives nothing of it: the next edit asks its owner`, async () => {
+			const one = worker("ask");
+			await one.edit();
+			one.seen.index = indexWith(V1, "ask", true);
+			const text = (await one.answered(choice)).answer?.block ?? "";
+			assert.match(text, /A private session/);
+			assert.doesNotMatch(text, /quoteRefund|refund\.ts|Secret|Mira/);
+			one.seen.memos.clear();
+			one.seen.settled = undefined;
+			assert.ok((await one.edit()).answer?.sleep);
+			assert.equal(one.seen.cards.at(-1)?.changer.name, null);
+		});
+});
+
+it("Adopt counts for a contract that is the same, also when another one of the card changed", async () => {
+	const fee = { ...V1, export: "feeOf" };
+	const one = worker("ask");
+	one.seen.index = indexWith([V1, fee], "ask");
+	await one.edit();
+	one.seen.index = indexWith([V1, { ...fee, after: V2.after }], "ask");
+	assert.match((await one.answered("adopt")).answer?.block ?? "", /the newest ones/);
+	assert.deepEqual(one.kinds(), ["hold", "answer", "tell"]);
 });
 
 /** The held call, for the owner to read. */

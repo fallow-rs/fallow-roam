@@ -40,10 +40,10 @@ const ENV: Record<string, string> = {
 };
 
 type Commands = {
-	readonly version: (program: string) => readonly string[];
-	readonly brief: (program: string, base: string) => readonly string[];
-	readonly workspaces: (program: string) => readonly string[];
-	readonly guard: (program: string, files: readonly string[]) => readonly string[];
+	readonly version: () => readonly string[];
+	readonly brief: (base: string) => readonly string[];
+	readonly workspaces: () => readonly string[];
+	readonly guard: (files: readonly string[]) => readonly string[];
 	readonly gitRoot: () => readonly string[];
 	readonly gitBranches: () => readonly string[];
 	readonly gitCommits: (base: string) => readonly string[];
@@ -53,7 +53,6 @@ type Commands = {
 	readonly gitHolds: (commit: string) => readonly string[];
 	readonly gitManifests: () => readonly string[];
 	readonly gitWorkspaces: () => readonly string[];
-	readonly gitTracks: (file: string) => readonly string[];
 };
 
 /** A file name as an argument that no command reads as a flag: `./` goes before a name that starts with `-`. */
@@ -65,28 +64,12 @@ const fileArgument = (file: string): string => (file.startsWith("-") ? `./${file
  */
 export const isBase = (base: string): boolean => /^[^\s\-\p{Cc}][^\p{Cc}]*$/u.test(base);
 
-/** The argument arrays the plugin runs. Nothing else builds a command line. `program`: the Fallow to run. */
+/** The argument arrays the plugin runs. Nothing else builds a command line. `fallow`: the one on the PATH, never one of the project. */
 export const COMMANDS: Commands = {
-	version: (program: string) => [program, "--version"],
-	brief: (program: string, base: string) => [
-		program,
-		"audit",
-		"--base",
-		base,
-		"--brief",
-		"--format",
-		"json",
-		"--quiet",
-	],
-	workspaces: (program: string) => [program, "project", "workspaces", "--format", "json", "--quiet"],
-	guard: (program: string, files: readonly string[]) => [
-		program,
-		"guard",
-		...files.map(fileArgument),
-		"--format",
-		"json",
-		"--quiet",
-	],
+	version: () => ["fallow", "--version"],
+	brief: (base: string) => ["fallow", "audit", "--base", base, "--brief", "--format", "json", "--quiet"],
+	workspaces: () => ["fallow", "project", "workspaces", "--format", "json", "--quiet"],
+	guard: (files: readonly string[]) => ["fallow", "guard", ...files.map(fileArgument), "--format", "json", "--quiet"],
 	/** Two lines: the root of the work tree, and the git folder that all work trees of the repository share. */
 	gitRoot: () => ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
 	/** The branches that can be the default one, each with what it points to. */
@@ -125,8 +108,6 @@ export const COMMANDS: Commands = {
 		"--",
 		":(glob)**/package.json",
 	],
-	/** Gives the name of `file` when it is part of the repository. */
-	gitTracks: (file: string) => ["git", "ls-files", "--cached", "--", `:(literal)${file}`],
 };
 
 /** What the default branch can be, the best one first: the one of the remote, then the usual names. */

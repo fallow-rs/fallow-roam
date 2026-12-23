@@ -23,7 +23,7 @@ import type {
 	Store,
 	Strip,
 } from "./schemas.ts";
-import { breaking, changesOf, newTo, repositoryKey } from "./store.ts";
+import { breaking, changesOf, newTo, repositoryKey, withoutOutput } from "./store.ts";
 
 /** The most packages the board shows as cells: those with the most claims and reach. */
 export const CELLS_MAX = 8;
@@ -208,7 +208,11 @@ function shownRoots(store: Store): { readonly shown: Root[]; readonly hidden: Ro
 	const open = new Set(rows.filter((row) => !row.private).map((row) => row.root));
 	const veiled = new Set(rows.filter((row) => row.private && !open.has(row.root)).map((row) => row.root));
 	const roots = Object.entries(store.roots);
-	const shown = roots.flatMap(([key, root]) => (open.has(key) ? [root] : []));
+	const shared = new Set(rows.filter((row) => row.private).map((row) => row.root));
+	const shown = roots.flatMap(([key, root]) => {
+		if (!open.has(key)) return [];
+		return [shared.has(key) ? { ...root, status: withoutOutput(root.status) } : root];
+	});
 	const hidden = roots.flatMap(([key, root]) => (veiled.has(key) ? [root] : []));
 	// One edit outside a repository says nothing about the sessions that work in one.
 	const outside = roots.flatMap(([, root]) => (root.status.kind === "not-repository" ? [root] : []));

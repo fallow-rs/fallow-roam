@@ -79,13 +79,15 @@ export function claim(store: Store, claim: Claim): Store {
 		files: capped(files),
 		lastAt: claim.at,
 	};
+	// The run that goes on started before this edit, so its end must not take the mark away.
+	const dirtySince = root.runningSince === null ? (root.dirtySince ?? claim.at) : claim.at;
 	const crossings = { ...store.crossings };
 	for (const [id, row] of Object.entries(store.crossings))
 		if (row.consumer === claim.session) crossings[id] = edited(store, row, claim);
 	return {
 		...store,
 		sessions: { ...store.sessions, [claim.session]: session },
-		roots: { ...store.roots, [key]: { ...root, dirtySince: root.dirtySince ?? claim.at } },
+		roots: { ...store.roots, [key]: { ...root, dirtySince } },
 		crossings,
 		letters,
 	};
@@ -193,6 +195,13 @@ export function measuredFrom(store: Store, key: string, git: GitView, at: number
 	return older ? { from, tip } : fresh;
 }
 
+/** `status` without what a failed command wrote: that can name the files of a Private session in the same work tree. */
+export function withoutOutput<T extends RunStatus>(status: T): T {
+	if (status.kind !== "failed" || status.output === "") return status;
+	const message = `${status.message} Its output is not shown, because a Private session works in the same work tree.`;
+	return { ...status, message, output: "" };
+}
+
 /** What a run of a root found. */
 export type RunOutcome =
 	| {
@@ -227,9 +236,10 @@ export function ran(store: Store, key: string, outcome: RunOutcome, startedAt: n
 	// A claim during the run keeps the root dirty: the next run reads it.
 	const dirtySince = root.dirtySince !== null && root.dirtySince > startedAt ? root.dirtySince : null;
 	if (outcome.kind === "status") {
+		const veiled = Object.values(store.sessions).some((row) => row.private && row.root === key);
 		const next: Root = {
 			...root,
-			status: outcome.status,
+			status: veiled ? withoutOutput(outcome.status) : outcome.status,
 			packages: outcome.packages === undefined ? root.packages : [...outcome.packages],
 			runningSince: null,
 			ranAt: at,
@@ -341,11 +351,10 @@ function tidy(store: Store, at: number): Store {
 		if (idle > FORGET_MS || (idle > ACTIVE_MS && !tied)) next = forget(next, session);
 	}
 	const used = new Set(Object.values(next.sessions).map((row) => row.root));
-	const roots = Object.fromEntries(
-		Object.entries(next.roots).filter(
-			([key, root]) => used.has(key) || (root.ranAt === null && root.status.kind !== "not-repository"),
-		),
-	);
+	// A session can know a root from a visit or a brief, before its first edit there.
+	const fresh = (root: Root) =>
+		root.status.kind !== "not-repository" && (root.ranAt === null || at - root.ranAt < ACTIVE_MS);
+	const roots = Object.fromEntries(Object.entries(next.roots).filter(([key, root]) => used.has(key) || fresh(root)));
 	return { ...next, roots };
 }
 
@@ -382,6 +391,13 @@ function makerOf(
 		.sort((a, b) => b.at - a.at)
 		.map(({ session }) => session);
 	return (editors.length > 1 ? maker?.(change, editors) : undefined) ?? editors[0] ?? null;
+}
+
+/** The files that the sessions in the work tree `root` claimed: of all of them, or of the public ones only. */
+export function claimsOf(store: Store, root: string, whose: "all" | "public"): readonly string[] {
+	return Object.values(store.sessions).flatMap((row) =>
+		row.root === root && (whose === "all" || !row.private) ? Object.keys(row.files) : [],
+	);
 }
 
 /** The changes that a session made. */
