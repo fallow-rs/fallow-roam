@@ -537,7 +537,30 @@ describe("the crossing card", () => {
 			<CrossingCard {...form(input, { canAnswer: false, status: "resolved", mine: { choice: "ask" } })} />,
 		);
 		await page.screen.findByText("You: ask Mira");
+		assert.equal(document.querySelector("[data-commons-reply]"), null, "the board has no question of this card");
 	});
+
+	for (const [name, state, reply, text] of [
+		["waits for the owner", "asked", null, "Mira did not answer yet."],
+		["has the answer of the owner", "adopting", { by: "Mira", says: "adopt" }, "Mira: use the new signature"],
+		["got no answer", "open", null, "Mira gave no answer."],
+	] as const)
+		it(`says that it ${name}`, async () => {
+			const asked = { kind: "asked", person: "Mira", file: DIALOG, request: "r2" } as const;
+			const { page } = await start(
+				<CrossingCard {...form(input, { canAnswer: false, status: "resolved", mine: { choice: "ask" } })} />,
+				{
+					board: boardWith({
+						crossings: [
+							crossing("A", "B", state === "asked" ? asked : { kind: state }, {
+								question: { card: "r1", person: "Mira", reply },
+							}),
+						],
+					}),
+				},
+			);
+			await page.screen.findByText(text);
+		});
 
 	it("says that another person was first, when an answer came too late", async () => {
 		const { page } = await start(

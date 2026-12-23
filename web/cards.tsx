@@ -38,6 +38,7 @@ export function CrossingTitle({ input }: { readonly input: CrossingInput }) {
 
 export function CrossingCard({
 	request,
+	workspace,
 	input,
 	status,
 	canAnswer,
@@ -97,6 +98,7 @@ export function CrossingCard({
 				request={request}
 				status={status}
 			/>
+			{status === "open" ? null : <OwnerReply card={request} session={workspace as SessionId} />}
 			{hidden ? null : (
 				<Reveal hide={t("hideEdit")} show={t("showEdit")}>
 					<Edit excerpt={call.excerpt} file={call.file} tool={call.tool} />
@@ -104,6 +106,24 @@ export function CrossingCard({
 				</Reveal>
 			)}
 		</div>
+	);
+}
+
+/** What became of the question that this card sent to the owner of the change. */
+function OwnerReply({ card, session }: { readonly card: RequestId; readonly session: SessionId }) {
+	const { t } = useMessages(messages);
+	const commons = useCommons(session);
+	if (commons.kind !== "ready") return null;
+	const crossing = commons.held.data.board.crossings.find(({ question }) => question?.card === card);
+	if (crossing?.question == null) return null;
+	const { person, reply } = crossing.question;
+	const named = (name: string) => name || t("theOwner");
+	return (
+		<p className={styles.state} data-commons-reply="">
+			{reply !== null
+				? t("chose", named(reply.by), t(CHOICES[reply.says]))
+				: t(crossing.state.kind === "asked" ? "ownerWaits" : "ownerSilent", named(person))}
+		</p>
 	);
 }
 

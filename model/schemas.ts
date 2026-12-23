@@ -139,6 +139,17 @@ export const CrossingState = union([
 ]);
 export type CrossingState = Static<typeof CrossingState>;
 
+/** What a person asked the owner of a change from a crossing card, and what the owner said. */
+export const OwnerQuestion = obj({
+	/** The request of the card. */
+	card: str(),
+	/** Who was asked; empty: not known, or the changer was Private. */
+	person: str(),
+	/** `null`: no answer. */
+	reply: union([obj({ by: str(), says: oneOf("adopt", "proceed") }), nul()]),
+});
+export type OwnerQuestion = Static<typeof OwnerQuestion>;
+
 /** What became of a consumer file since the consumer got the contract. `same`: the held call was sent again as it was. */
 export const FileState = oneOf("waits", "edited", "same");
 export type FileState = Static<typeof FileState>;
@@ -164,6 +175,8 @@ export const CrossingRow = obj({
 	others: arr(str()),
 	othersCount: int({ min: 0 }),
 	state: CrossingState,
+	/** The last question to the owner. It stays when the crossing starts again: the card is still in the session. */
+	question: union([OwnerQuestion, nul()]),
 	/** The conversations of the consumer that the gate told already: it tells each one time. */
 	told: arr(str()),
 	/** The calls that the gate held (`callKey`): the same call again is no answer to the contract. */
@@ -268,6 +281,8 @@ export const CrossingView = obj({
 	others: arr(str()),
 	othersCount: int({ min: 0 }),
 	state: CrossingStateView,
+	/** The last question to the owner; none with a Private consumer, and no names with a Private changer. */
+	question: union([OwnerQuestion, nul()]),
 	since: num(),
 	stale: bool(),
 });

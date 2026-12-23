@@ -83,7 +83,9 @@ it("ask: the person asks the owner; the owner's answer reaches the held call", a
 	await scene.answer(question.request, { reply: "adopt" }, mira);
 	const view = await scene.said(b, "Done.");
 	assert.match(toolResults(view)[0]!, /A person decided: follow the new contract/);
-	await scene.boardWhen((now) => now.crossings.some((row) => row.state.kind === "aligned"), "aligned");
+	const board = await scene.boardWhen((now) => now.crossings.some((row) => row.state.kind === "aligned"), "aligned");
+	const { card: from, reply } = board.crossings[0]!.question!;
+	assert.deepEqual([from, reply?.says], [card.request, "adopt"], "the card says what the owner answered");
 });
 
 it("ask: the contract changes again while the card is open; the old card goes, and a new one asks about the newest", async () => {

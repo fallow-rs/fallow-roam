@@ -157,7 +157,23 @@ describe("a session that becomes Private later", () => {
 		assert.match(JSON.stringify(boardOf(held, SETTINGS)), /REQUEST-1/);
 		assert.match(JSON.stringify(boardOf(asked, SETTINGS)), /REQUEST-2/);
 		assert.doesNotMatch(JSON.stringify(boardOf(hide(held, "sb"), SETTINGS)), /REQUEST-/, "a card of B");
-		assert.doesNotMatch(JSON.stringify(boardOf(hide(asked, "sa"), SETTINGS)), /REQUEST-/, "a question to A");
+		assert.doesNotMatch(JSON.stringify(boardOf(hide(asked, "sa"), SETTINGS)), /REQUEST-2/, "a question to A");
+	});
+
+	it("tells the reader of the card what the owner said, with no name of a Private owner", () => {
+		const { replied } = crossed();
+		const question = (store: Store) => boardOf(store, SETTINGS).crossings[0]!.question;
+		assert.deepEqual(question(replied), {
+			card: "REQUEST-1",
+			person: "PERSON-sa",
+			reply: { by: "PERSON-sa", says: "adopt" },
+		});
+		assert.deepEqual(question(hide(replied, "sa")), {
+			card: "REQUEST-1",
+			person: "",
+			reply: { by: "", says: "adopt" },
+		});
+		assert.equal(question(hide(replied, "sb")), null, "a card of a Private session");
 	});
 });
 

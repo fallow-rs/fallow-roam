@@ -85,7 +85,7 @@ export const messages = commonsPlugin.messages({
 		doingOpenHidden: "Edits a file that uses a changed export",
 		doingHeld: (file: string) => (file === "" ? "Edit on hold" : `Edit on hold: ${file}`),
 		doingAsked: (person: string) => (person === "" ? "Edit on hold: asks the owner" : `Edit on hold: asks ${person}`),
-		doingAdopting: "Changes its code for the new signature",
+		doingAdopting: "Has the new signature, no new edit yet",
 		doingProceeded: "Kept the old signature",
 		mergeReady: "Ready to merge",
 		mergeFirst: "Merge first",
@@ -111,7 +111,7 @@ export const messages = commonsPlugin.messages({
 			person === ""
 				? "The edit is on hold until the owner of the change answers."
 				: `The edit is on hold until ${person} answers.`,
-		stateAdopting: "The agent has the new signature and changes its code.",
+		stateAdopting: "The agent has the new signature. A new edit is still to come.",
 		stateAdoptingApart: "The change is in another work tree. The code can follow after the merge.",
 		stateAligned: "The file was edited after the agent got the new signature. Fallow does not check the call.",
 		stateAlignedSame: "The agent sent the same edit again after it got the new signature. Check that it fits.",
@@ -208,6 +208,9 @@ export const messages = commonsPlugin.messages({
 		choiceAdopt: "use the new signature",
 		choiceAsk: (owner: string) => (owner === "" ? "ask the owner" : `ask ${owner}`),
 		choiceProceed: "keep the old signature",
+		theOwner: "The owner",
+		ownerWaits: (who: string) => `${who} did not answer yet.`,
+		ownerSilent: (who: string) => `${who} gave no answer.`,
 		adopt: "Use the new signature",
 		askItsOwner: "Ask its owner",
 		askOwner: (who: string) => `Ask ${who}`,

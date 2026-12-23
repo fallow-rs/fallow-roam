@@ -231,6 +231,7 @@ function crossingView(store: Store, row: CrossingRow, together: boolean): Crossi
 		undone,
 		together,
 		state: stateView(row, changer, consumer),
+		question: questionView(row, changer, consumer),
 	};
 	if (changer.name === null || consumer.name === null)
 		return {
@@ -273,6 +274,18 @@ function stateView({ state, files }: CrossingRow, changer: SessionView, consumer
 		default:
 			return { kind: state.kind };
 	}
+}
+
+/** The card is of the consumer, and the names are of the changer. */
+function questionView(
+	{ question }: CrossingRow,
+	changer: SessionView,
+	consumer: SessionView,
+): CrossingView["question"] {
+	if (question === null || consumer.name === null) return null;
+	if (changer.name !== null) return question;
+	const { card, reply } = question;
+	return { card, person: "", reply: reply === null ? null : { ...reply, by: "" } };
 }
 
 /** Whether one session comes before another one along `edges`, also through others. */

@@ -5,7 +5,17 @@ import type { ContractChange } from "../fallow/contract-source.ts";
 import { type CrossingEvent, step, unsettled } from "./crossing.ts";
 import { changeKey, contractKey } from "./keys.ts";
 import { rootKey } from "./paths.ts";
-import type { Change, CrossingRow, FileState, Person, Root, RunStatus, SessionRow, Store } from "./schemas.ts";
+import type {
+	Change,
+	CrossingRow,
+	CrossingState,
+	FileState,
+	Person,
+	Root,
+	RunStatus,
+	SessionRow,
+	Store,
+} from "./schemas.ts";
 
 /** The most files a session's claim keeps. A claim past it keeps its newest files; the board shows the count. */
 export const CLAIM_MAX = 2_000;
@@ -491,6 +501,7 @@ function rowOf(
 		others: others.slice(0, OTHERS_MAX),
 		othersCount: others.length,
 		state: kept?.state ?? { kind: "open" },
+		question: old?.question ?? null,
 		told: kept?.told ?? [],
 		calls: kept?.calls ?? [],
 		since: kept?.since ?? at,
@@ -595,7 +606,18 @@ export type HeldCall = {
 export function crossingEvent(store: Store, id: string, event: CrossingEvent, held?: HeldCall): Store {
 	const row = store.crossings[id];
 	if (row === undefined) return store;
-	return withRow(store, { ...marked(row, held), state: step(row.state, event) });
+	const state = step(row.state, event);
+	return withRow(store, { ...marked(row, held), state, question: questionAfter(row, state, event) });
+}
+
+/** The question to the owner after `event` brought the crossing `row` to `state`. */
+function questionAfter(row: CrossingRow, state: CrossingState, event: CrossingEvent): CrossingRow["question"] {
+	if (state === row.state) return row.question;
+	if (state.kind === "asked" && row.state.kind === "held")
+		return { card: row.state.request, person: state.person, reply: null };
+	if (event.kind === "reply" && row.question !== null)
+		return { ...row.question, reply: { by: event.by, says: event.reply } };
+	return row.question;
 }
 
 /** The store with the conversation and the call of `held` known to crossing `id`, in the state that it has. */

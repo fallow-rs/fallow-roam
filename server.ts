@@ -760,7 +760,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					const row = current.crossings[crossing];
 					const hidden = row === undefined || current.sessions[row.changer]?.private !== false;
 					// The store has no name of the owner of a Private session.
-					const by = (hidden ? undefined : outcome.answers?.[0]?.name) ?? "the owner";
+					const by = (hidden ? undefined : outcome.answers?.[0]?.name) ?? "";
 					return crossingEvent(
 						current,
 						crossing,

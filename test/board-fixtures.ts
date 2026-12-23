@@ -57,6 +57,7 @@ export function crossing(
 		undone: false,
 		together: false,
 		state,
+		question: null,
 		since: 1,
 		stale: false,
 		...more,
