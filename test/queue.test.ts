@@ -2,7 +2,7 @@
 // one more run after it, roots run apart, and close stops every timer.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { type Clock, DEBOUNCE_MS, RootQueue } from "../fallow/queue.ts";
+import { type Clock, DEBOUNCE_MS, MAX_WAIT_MS, RootQueue } from "../fallow/queue.ts";
 
 /** A clock the test moves by hand. */
 function manual() {
@@ -10,6 +10,7 @@ function manual() {
 	let timers: { at: number; fn: () => void; id: number }[] = [];
 	let next = 0;
 	const clock: Clock = {
+		now: () => now,
 		set: (fn, ms) => {
 			const id = next++;
 			timers.push({ at: now + ms, fn, id });
@@ -46,6 +47,18 @@ describe("RootQueue", () => {
 		time.advance(DEBOUNCE_MS - 1_000);
 		await tick();
 		assert.deepEqual(runs, ["r"]);
+	});
+
+	it("starts a run at last when requests never stop", async () => {
+		const time = manual();
+		const runs: number[] = [];
+		const queue = new RootQueue(async () => void runs.push(time.clock.now()), time.clock);
+		for (let at = 0; at < 12_000; at += 1_000) {
+			queue.request("r");
+			time.advance(1_000);
+			await tick();
+		}
+		assert.ok(runs[0]! <= MAX_WAIT_MS && runs.length >= 2, `runs at ${runs.join(", ")}`);
 	});
 
 	it("runs once more after a run when a request came during it, and only once", async () => {

@@ -4,11 +4,14 @@
 
 import {
 	agentTool,
+	allow,
 	arr,
 	BACKGROUND_CONTEXT,
 	type Context,
+	constant,
 	contribute,
 	defineFacet,
+	deny,
 	nul,
 	obj,
 	type RequestId,
@@ -37,8 +40,9 @@ import {
 	SessionHarness,
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { BoardKind, Brief, CrossingRequest, type Report, Rules } from "./contract.ts";
+import { BoardKind, Brief, Cards, CrossingRequest, REPORT_TEXT_MAX, type Report, Rules } from "./contract.ts";
 import {
+	afterFailure,
 	beforeEdit,
 	type Env,
 	FILE_TOOLS,
@@ -46,14 +50,30 @@ import {
 	type GateCall,
 	HOOK_MS,
 	knowRoot,
+	lateNote,
 	type Place,
+	readNow,
 	within,
 } from "./gating.ts";
+import { unsettled } from "./model/crossing.ts";
 import { sessionName } from "./model/gate.ts";
 import { callKey } from "./model/keys.ts";
 import { CODE_MAX, DATA_NOTE, oneLine, PATH_MAX, quotable } from "./model/quote.ts";
 import { type Person, TOOL_NAMES, type ToolName } from "./model/schemas.ts";
 import { commonsPlugin } from "./plugin.ts";
+
+/** Durable's shell tool. */
+const SHELL = "bash";
+
+/** The most rows, and the most files of a row, that a tool gives. */
+const ROWS_MAX = 20;
+
+/** The longest name of a session that the server takes. */
+const NAME_MAX = 200;
+
+/** How often the report of an edit looks for a Commons that is away, and the time between, in ms: half a minute. */
+const AWAY_LOOKS = 60;
+const AWAY_MS = 500;
 
 type Held = HeldThing<typeof BoardKind>;
 
@@ -67,12 +87,28 @@ type SessionEnv = Env & {
 };
 
 export default defineFacet((host) => {
+	host.serve(
+		Cards,
+		({ session }) => ({
+			close: async ({ request }, ctx) => {
+				const writes = await ctx.get(SessionRequestWrites, { session });
+				await writes.withdraw({ request: request as RequestId }, ctx);
+				return null;
+			},
+		}),
+		{
+			admit: (_params, principal) =>
+				constant(principal.kind === "server" ? allow({}) : deny("fallow.commons: only the server closes a card")),
+		},
+	);
 	contribute(host, commonsPlugin.id("part"), (self) => {
 		const { session } = self.registry(WorkerRuntime).value;
 		const harness = self.registry(SessionHarness);
 		let person: Person | null = null;
-		const told = new Set<string>();
+		const told: Env["told"] = new Map();
+		const asking: Env["asking"] = new Set();
 		const known: Env["roots"] = new Map();
+		const stumbles: Env["stumbles"] = new Map();
 		// Set by the part's effect, which runs before any work. A plain background context can not reach the server.
 		let life: Context = BACKGROUND_CONTEXT;
 		thingHarness(self, BoardKind, (things, objects) => {
@@ -108,14 +144,16 @@ export default defineFacet((host) => {
 				who: () => {
 					const info = objects.here.info.value;
 					// A session whose line is not present here is taken as Private: it stays out.
-					return { name: info.name, private: info.present ? info.private : true };
+					return { name: info.name.slice(0, NAME_MAX), private: info.present ? info.private : true };
 				},
 				person: () => person,
 				remember: (one) => {
 					person = one;
 				},
 				told,
+				asking,
 				roots: known,
+				stumbles,
 			};
 			const switches = work.settings.value.tools;
 			return {
@@ -150,6 +188,15 @@ function workOf(held: Held) {
 	return held.ref.state.value.kind === "live" ? withTicks(held.ref, "work") : undefined;
 }
 
+/** `workOf`, or what it is a moment later: in an update of the plugin the Commons is away for a short time. */
+async function workSoon(env: SessionEnv) {
+	for (let looks = 0; ; looks++) {
+		const work = workOf(env.held);
+		if (work !== undefined || looks === AWAY_LOOKS) return work;
+		await new Promise((resolve) => setTimeout(resolve, AWAY_MS));
+	}
+}
+
 /** The gate before `edit` and `write`. */
 function gate(env: SessionEnv) {
 	return hook(ToolTask, {
@@ -166,12 +213,16 @@ function taskOf(env: SessionEnv, callId: string, api: HookApi): GateApi {
 		raise: (input) =>
 			raiseAsAgents(
 				CrossingRequest,
-				{ input, why: "Another session changed the contract of an export that this file uses." },
+				{ input, why: "" },
 				withRequestInvocation({ conversationId, callId, taskId }, env.background()),
 			),
 		settled: async (request, context) => {
 			const signal = await api.readSignal(RequestSettled, request, context);
 			return signal?.kind === "value" ? signal.value : undefined;
+		},
+		person: async (context) => {
+			const found = await personOf(api, context);
+			if (found !== undefined) env.remember(found);
 		},
 		now: () => api.now(),
 		keep: (name, candidate, context) => api.memo(name, candidate, context),
@@ -179,10 +230,14 @@ function taskOf(env: SessionEnv, callId: string, api: HookApi): GateApi {
 	};
 }
 
-/** The root of the session's work tree, read while the model works: so the gate has it at the first edit. */
+/**
+ * Before each request to the model: it now reads what the gate told, and the root of the work tree is read, so that the
+ * gate has it at the first edit.
+ */
 function roots(env: SessionEnv) {
 	return hook(GenerationTask, {
 		beforeRequest: (_request, api) => {
+			readNow(env, String(api.conversationId));
 			// Not awaited: the request to the model does not wait for git.
 			void knowRoot(env, { location: (context) => env.placeOf(api.conversationId, context) }, env.background());
 			return undefined;
@@ -190,31 +245,65 @@ function roots(env: SessionEnv) {
 	});
 }
 
-/** The claim after `edit` and `write`: each file a tool changed, reported to the server. */
+/**
+ * After a tool call: the claim of each file that `edit` and `write` changed, and a look at the history after a command.
+ * A call that a person stopped lets go of its card. A contract that changed after an edit is added to the result: so the
+ * agent reads it at once, and not only at its next edit of that file.
+ */
 function claims(env: SessionEnv) {
 	return hook(ToolTask, {
 		afterTool: async (call, result, api, context) => {
-			if (!FILE_TOOLS.has(call.name) || result.isError === true) return undefined;
+			const task = taskOf(env, call.id, api);
 			try {
-				await within(claim(env, call, api, context), HOOK_MS);
+				if (FILE_TOOLS.has(call.name))
+					await within(
+						result.isError === true ? afterFailure(env, task, env.background()) : claim(env, call, api, context),
+						HOOK_MS,
+					);
+				else if (call.name === SHELL) void look(env, api).catch(() => {});
+				// A nested call gives its result to a script and not to the model.
+				if (call.parent !== undefined || result.output === undefined) return undefined;
+				const note = await within(lateNote(env, task, context), HOOK_MS);
+				return note === undefined
+					? undefined
+					: { ...result, output: [...result.output, { type: "text" as const, text: note }] };
 			} catch {
-				// Fails open: the claim is advice too.
+				// Fails open: the claim and the note are advice too.
+				return undefined;
 			}
-			return undefined;
 		},
 	});
 }
 
+/** After a shell command: the server looks whether it committed or merged something. */
+async function look(env: SessionEnv, api: HookApi): Promise<void> {
+	const work = workOf(env.held);
+	const who = env.who();
+	if (work === undefined || (who.private && !work.settings.value.privateSessions)) return;
+	const place = await env.placeOf(api.conversationId, env.background());
+	if (place !== undefined) await chord((ctx) => work.look(place, ctx), env.background());
+}
+
+/** What `edit` and `write` put in the file, for the server to tell who made a change. */
+function textOf(call: GateCall): string {
+	const { edits, content } = call.arguments;
+	const parts = Array.isArray(edits) ? edits.map((one: { newText?: unknown }) => one?.newText) : [content];
+	return parts
+		.filter((one) => typeof one === "string")
+		.join("\n")
+		.slice(0, REPORT_TEXT_MAX);
+}
+
 async function claim(env: SessionEnv, call: GateCall, api: HookApi, context: Context): Promise<void> {
 	const path = typeof call.arguments.path === "string" ? call.arguments.path : "";
-	const work = workOf(env.held);
-	if (path === "" || work === undefined) return;
-	const who = env.who();
-	if (who.private && !work.settings.value.privateSessions) return;
+	if (path === "") return;
 	const found = await personOf(api, context);
 	if (found !== undefined) env.remember(found);
 	const place = await env.placeOf(api.conversationId, context);
-	if (place === undefined) return;
+	const work = await workSoon(env);
+	if (place === undefined || work === undefined) return;
+	const who = env.who();
+	if (who.private && !work.settings.value.privateSessions) return;
 	const report: Report = {
 		name: who.name,
 		private: who.private,
@@ -225,8 +314,10 @@ async function claim(env: SessionEnv, call: GateCall, api: HookApi, context: Con
 		folder: place.folder,
 		path,
 		call: callKey(call.name, call.arguments),
+		text: textOf(call),
 	};
-	await chord((ctx) => work.report(report, ctx), context);
+	// The hook can be over by now: the report goes on without it.
+	await chord((ctx) => work.report(report, ctx), env.background());
 }
 
 /** The person of the conversation's latest input from a person, among its last entries. */
@@ -254,7 +345,7 @@ const ReachAnswer = obj({ note: str(), changes: arr(ReachRow) });
 
 const CrossingRow = obj({
 	export: str(),
-	file: union([str(), nul()]),
+	files: arr(str()),
 	role: str(),
 	other: str(),
 	state: str(),
@@ -281,6 +372,10 @@ const quotedBrief = (brief: Brief): Brief => ({
 	})),
 });
 
+/** What goes with a list: that it is data, and how much of it is left out. */
+const noteOf = (count: number, what: string): string =>
+	count > ROWS_MAX ? `${DATA_NOTE} These are ${ROWS_MAX} of ${count} ${what}.` : DATA_NOTE;
+
 const UNSUPPORTED_NOTE =
 	"Fallow on this machine gives no contract delta, so Fallow Commons can't tell a contract change from a body edit. " +
 	"It needs a newer Fallow.";
@@ -297,18 +392,18 @@ function reachTool(env: SessionEnv) {
 			const work = workOf(env.held);
 			if (work === undefined) return answered({ note: "Fallow Commons is not available here now.", changes: [] });
 			const index = work.index.value;
-			const changes = index.own.map((change) => ({
+			const changes = index.own.slice(0, ROWS_MAX).map((change) => ({
 				export: quotable(change.export),
 				file: oneLine(change.file, PATH_MAX),
 				before: codeOf(change.before),
 				after: codeOf(change.after),
-				consumers: change.consumers.map((file) => oneLine(file, PATH_MAX)),
+				consumers: change.consumers.slice(0, ROWS_MAX).map((file) => oneLine(file, PATH_MAX)),
 			}));
 			const note = !index.supported
 				? UNSUPPORTED_NOTE
 				: changes.length === 0
 					? "Your session changed no export that other code uses."
-					: DATA_NOTE;
+					: noteOf(index.own.length, "changes");
 			return answered({ note, changes });
 		},
 	});
@@ -326,16 +421,24 @@ function crossingsTool(env: SessionEnv) {
 			const work = workOf(env.held);
 			if (work === undefined) return answered({ note: "Fallow Commons is not available here now.", crossings: [] });
 			const index = work.index.value;
-			const rows = index.crossings.map((row) => ({
+			// The ones that still need something go first.
+			const sorted = [...index.crossings].sort(
+				(a, b) => Number(unsettled({ kind: b.state })) - Number(unsettled({ kind: a.state })),
+			);
+			const rows = sorted.slice(0, ROWS_MAX).map((row) => ({
 				export: quotable(row.export),
-				file: row.file === null ? null : oneLine(row.file, PATH_MAX),
+				files: row.files.slice(0, ROWS_MAX).map((file) => oneLine(file, PATH_MAX)),
 				role: row.role === "changer" ? "your change reaches their file" : "their change reaches your file",
 				other: sessionName(row.other),
 				state: row.state,
 				before: codeOf(row.before),
 				after: codeOf(row.after),
 			}));
-			const note = !index.supported ? UNSUPPORTED_NOTE : rows.length === 0 ? "No crossings." : DATA_NOTE;
+			const note = !index.supported
+				? UNSUPPORTED_NOTE
+				: rows.length === 0
+					? "No crossings."
+					: noteOf(sorted.length, "crossings");
 			return answered({ note, crossings: rows });
 		},
 	});

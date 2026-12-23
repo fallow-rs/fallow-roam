@@ -10,6 +10,9 @@ const keyOf = (...parts: readonly string[]): string =>
 export const changeKey = (salt: string, changer: string, file: string, exported: string): string =>
 	keyOf("change", salt, changer, file, exported);
 
+/** The name of a crossing on the board: its id holds an export and a path. */
+export const crossingKey = (salt: string, id: string): string => keyOf("crossing", salt, id);
+
 /**
  * The key of a consumer file of the change `change`. The gate looks a file up without a call to the server, so a worker
  * can test a path that it knows already. The list of keys itself gives no path.
@@ -18,6 +21,9 @@ export const fileKey = (change: string, file: string): string => keyOf("file", c
 
 /** The key of a repository: the worker only compares it, and the name holds the path of its git folder. */
 export const repositoryId = (salt: string, repository: string): string => keyOf("repository", salt, repository);
+
+/** The key of the work tree of a root: two sessions in one work tree see the same files. */
+export const treeId = (salt: string, root: string): string => keyOf("tree", salt, root);
 
 /** What names a contract: the export, and both of its sides. */
 type Contract = {

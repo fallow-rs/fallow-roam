@@ -28,6 +28,11 @@ export class Work {
 		return done;
 	}
 
+	/** Whether a job goes on. */
+	get goesOn(): boolean {
+		return this.#open.size > 0;
+	}
+
 	/** Settles when no job goes on, the ones that start in the meantime included. */
 	async drained(): Promise<void> {
 		while (this.#open.size > 0) await Promise.all(this.#open);

@@ -1,22 +1,29 @@
-// One queue per repository root: at most one run at a time, started 1.5 s after the last request. A request while a
+// One queue per repository root: at most one run at a time, started 1.5 s after the last request, and at the latest 5 s
+// after the first one: sessions that edit without a pause still get their runs. A request while a
 // run goes on asks for one more run after it; requests in the meantime join that one. Timers come from `clock`, so a
 // test drives them. Nothing outlives `close`.
 
 /** The quiet time after the last request before a run starts. */
 export const DEBOUNCE_MS = 1_500;
 
+/** The longest time that requests can move the start of a run. */
+export const MAX_WAIT_MS = 5_000;
+
 /** Timers, real or a test's. */
 export type Clock = {
 	readonly set: (fn: () => void, ms: number) => unknown;
 	readonly clear: (handle: unknown) => void;
+	readonly now: () => number;
 };
 
 export const REAL_CLOCK: Clock = {
 	set: (fn, ms) => setTimeout(fn, ms),
 	clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+	now: () => performance.now(),
 };
 
-type Lane = { timer: unknown; running: boolean; again: boolean };
+/** `latest`: when the run that waits starts, whatever comes in between. */
+type Lane = { timer: unknown; latest: number; running: boolean; again: boolean };
 
 /** Runs `job(key)` for each key, debounced and one at a time per key. */
 export class RootQueue {
@@ -36,14 +43,17 @@ export class RootQueue {
 	/** Asks for a run of `key`: it starts `debounce` ms after the last ask, after the run that goes on. */
 	request(key: string): void {
 		if (this.#closed) return;
-		const lane = this.#lanes.get(key) ?? { timer: undefined, running: false, again: false };
+		const lane = this.#lanes.get(key) ?? { timer: undefined, latest: 0, running: false, again: false };
 		this.#lanes.set(key, lane);
 		if (lane.running) {
 			lane.again = true;
 			return;
 		}
-		if (lane.timer !== undefined) this.#clock.clear(lane.timer);
-		lane.timer = this.#clock.set(() => void this.#start(key, lane), this.#debounce);
+		const now = this.#clock.now();
+		if (lane.timer === undefined) lane.latest = now + MAX_WAIT_MS;
+		else this.#clock.clear(lane.timer);
+		const wait = Math.min(this.#debounce, Math.max(0, lane.latest - now));
+		lane.timer = this.#clock.set(() => void this.#start(key, lane), wait);
 	}
 
 	/** Whether a run of `key` waits or goes on. */

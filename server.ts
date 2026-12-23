@@ -13,11 +13,13 @@ import {
 	type FacetHost,
 	type IdOf,
 	invalid,
+	type JsonValue,
 	method,
 	obj,
 	type PersonId,
 	type PiRoamPrincipal,
 	type RequestId,
+	type SessionId,
 	str,
 	type ThingId,
 	untilAborted,
@@ -37,11 +39,14 @@ import {
 import { MachineConnections, type MachineHost, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import { placeReachNow } from "@earendil-works/pi-roam/v1/server/files";
 import {
+	type AlsoChanged,
 	ASK_WAIT_MS,
+	type AskInput,
 	AskRequest,
 	BoardKind,
 	type Brief,
 	Brief as BriefSchema,
+	Cards,
 	Cross,
 	Crossed,
 	CrossingRequest,
@@ -53,12 +58,15 @@ import {
 } from "./contract.ts";
 import {
 	type BriefSummary,
+	type ContractChange,
 	readBriefSummary,
 	readFailure,
 	readGuard,
 	readVersion,
 	readWorkspaces,
 } from "./fallow/contract-source.ts";
+import { commitsOf, type Git, historyOf } from "./fallow/history.ts";
+import { byProject, inRoot, joined, projectsOf } from "./fallow/projects.ts";
 import { RootQueue } from "./fallow/queue.ts";
 import {
 	BRIEF_LIMIT,
@@ -73,16 +81,19 @@ import {
 import { Work } from "./fallow/work.ts";
 import { messages } from "./messages.ts";
 import { boardOf, indexOf } from "./model/board.ts";
-import { repositoryId } from "./model/keys.ts";
+import { changeKey, crossingKey, repositoryId, treeId } from "./model/keys.ts";
 import { repoPath, rootKey } from "./model/paths.ts";
 import { type CrossingRow, DEFAULT_SETTINGS, EMPTY_STORE, type Root, Settings, Store } from "./model/schemas.ts";
 import {
+	ACTIVE_MS,
+	changesOf,
 	claim,
 	crossingEvent,
 	ensureCrossing,
 	forget,
 	forgetPrivate,
 	markTold,
+	measuredFrom,
 	newRoot,
 	type RunOutcome,
 	ran,
@@ -99,18 +110,27 @@ type BoardId = IdOf<typeof BoardKind>;
 /** A folder's work tree root, and the git folder that all work trees of its repository share. */
 type Repository = { readonly root: string; readonly repository: string };
 
+/** The settings of version 1, whose default branch was always `main`: now it is the one of the repository. */
+export function settingsFrom(old: JsonValue): Settings {
+	const before = old as Settings;
+	return { ...before, base: before.base === "main" ? "" : before.base };
+}
+
 /** The settings of each Commons. */
 export const SettingsValue = commonsPlugin.thingValue(BoardKind, "settings", {
-	version: 1,
+	version: 2,
 	schema: Settings,
 	empty: DEFAULT_SETTINGS,
+	migrate: settingsFrom,
 });
 
 /** The sessions, roots and crossings of each Commons. */
 export const StoreValue = commonsPlugin.thingValue(BoardKind, "store", {
-	version: 1,
+	version: 2,
 	schema: Store,
 	empty: EMPTY_STORE,
+	// It holds work in progress only: the next edit of each session fills it again.
+	migrate: () => EMPTY_STORE,
 });
 
 /** How long a brief tool waits for the run it asked for. */
@@ -122,6 +142,15 @@ const ROOTS_CACHED = 500;
 /** The most contract changes the brief tool gives an agent. */
 const BRIEF_CHANGES_MAX = 50;
 
+/** How long after a failed run the next one starts, one after the other. A good run, or an edit, starts again. */
+const RETRY_MS = [5_000, 30_000, 120_000] as const;
+
+/** How often the engine looks for commits and merges that no session made. */
+const LOOK_MS = 30_000;
+
+/** The most edits of one file that the engine keeps until the next run, to tell who made a change. */
+const EDITS_KEPT = 20;
+
 const SessionCall = { session: str() };
 
 /** One engine per Commons thing: the runs, the queue and the follows of its questions. */
@@ -132,6 +161,8 @@ export const Engine = commonsPlugin.local("engine", {
 		visit: method(obj({ ...SessionCall, where: Where }), Place),
 		claim: method(obj({ ...SessionCall, report: Report })),
 		cross: method(obj({ ...SessionCall, cross: Cross }), Crossed),
+		look: method(obj({ ...SessionCall, where: Where })),
+		settle: method(obj({ id: str() })),
 		refresh: method(obj({})),
 		forgetPrivate: method(obj({})),
 		rules: method(obj({ ...SessionCall, where: Where, files: arr(str()) }), RulesSchema),
@@ -200,6 +231,15 @@ export default defineFacet((host, self) => {
 					if (!(await reaches(session, where.machine, ctx))) return null;
 					return engine.visit({ session, where }, ctx);
 				},
+				look: async (where, ctx) => {
+					const session = agents();
+					if (await reaches(session, where.machine, ctx)) await engine.look({ session, where }, ctx);
+					return null;
+				},
+				settle: async ({ id }, ctx) => {
+					await engine.settle({ id }, ctx);
+					return null;
+				},
 				report: async (report, ctx) => {
 					const session = agents();
 					if (!(await reaches(session, report.machine, ctx))) return null;
@@ -236,7 +276,7 @@ export default defineFacet((host, self) => {
 
 /** Refuses a base that git or Fallow would read as a flag. */
 function refuseFlag(base: string): void {
-	if (!isBase(base))
+	if (base !== "" && !isBase(base))
 		throw invalid("args", "fallow.commons: the base is not a branch or ref", {
 			message: messages.message("baseRefused"),
 		});
@@ -263,8 +303,16 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		const waiters = new Map<string, (() => void)[]>();
 		/** The end of the last command of each root: one command at a time per root. */
 		const lanes = new Map<string, Promise<void>>();
+		/** The commits that the last run of each root saw. */
+		const commits = new Map<string, string>();
+		/** The failed runs of each root since the last good one, and the timer of the next try. */
+		const retries = new Map<string, { tries: number; timer?: ReturnType<typeof setTimeout> }>();
+		/** What sessions wrote in each file (`root key\nfile`) since the last run. */
+		const edits = new Map<string, { readonly session: string; readonly text: string; readonly at: number }[]>();
 		/** The questions followed, by request: how to stop following. */
 		const following = new Map<string, () => void>();
+		/** The cards of held calls, by request: the session that raised each. */
+		const cards = new Map<string, string>();
 		/** The sessions followed (name, Private, archived), by session: how to stop following. */
 		const sessions = new Map<string, () => void>();
 		let live: Ctx<PiRoamPrincipal> | undefined;
@@ -281,22 +329,31 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			if (!held) hold();
 		}
 
+		/** Runs `job`, and holds this engine until it ended. */
+		function toEnd(job: () => Promise<void>): void {
+			void work.run(job);
+			if (!held) hold();
+		}
+
 		/**
-		 * Holds this engine until no run waits or goes on. An engine lives only while someone holds it: without this, the
-		 * run would go when the session's worker stops and no board is open.
+		 * Holds this engine until no run and no other work waits or goes on. An engine lives only while someone holds it:
+		 * without this, a run or an open card would stay behind when the session's worker stops and no board is open.
 		 */
 		function hold(): void {
 			held = true;
 			void runtime.value.host
 				.root(async (ctx) => {
 					await ctx.get(Engine, { thing });
-					await queue.idle();
+					do {
+						await queue.idle();
+						await work.drained();
+					} while (queue.waits);
 				}, BACKGROUND_CONTEXT)
 				.then(
 					() => {
 						held = false;
 						// Asked for right after the last run ended.
-						if (queue.waits) hold();
+						if (queue.waits || work.goesOn) hold();
 					},
 					// The server ends: the root stays marked, and the next engine asks for its run.
 					() => {
@@ -308,15 +365,20 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		own.onLive(async (ctx) => {
 			live = ctx;
 			followAsks(store.value.value);
+			followCards(store.value.value);
 			followSessions(store.value.value);
 			// A run that an engine before this one did not finish.
 			for (const [key, root] of Object.entries(store.value.value.roots))
 				if (root.dirtySince !== null || root.runningSince !== null) askRun(key);
+			const looks = setInterval(() => void work.run(lookAround), LOOK_MS);
+			looks.unref?.();
 			try {
 				await untilAborted(ctx);
 			} catch {
 				// The engine ends.
 			} finally {
+				clearInterval(looks);
+				for (const { timer } of retries.values()) clearTimeout(timer);
 				queue.close();
 				for (const stop of [...following.values(), ...sessions.values()]) stop();
 				following.clear();
@@ -328,8 +390,10 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		});
 		own.on(store.value, ({ value }) => {
 			followAsks(value);
+			followCards(value);
 			followSessions(value);
 		});
+		own.on(settings.value, () => followCards(store.value.value));
 
 		/** Writes the store for the engine's own work, unless the engine ended. */
 		async function save(fn: (current: Store) => Store): Promise<void> {
@@ -426,59 +490,151 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					let outcome: RunOutcome;
 					try {
 						const { base } = settings.value.value;
-						outcome = await analyse(via, root, base, ctx, (summary) => briefs.set(key, summary));
+						outcome = await analyse(via, key, root, base, ctx, (summary) => briefs.set(key, summary));
 					} catch (error) {
-						outcome = failed(error instanceof Error ? error.message : String(error), "");
+						outcome = failed("The check stopped with an error.", ended() ? undefined : error);
 					}
 					// After the end this writes nothing: the root stays marked, and the next engine runs it.
 					await save((current) => ran(current, key, outcome, startedAt, Date.now()));
+					if (outcome.kind === "delta") dropEdits(key, startedAt);
+					retry(key, outcome.kind === "status" && outcome.status.kind === "failed");
 				});
 			} finally {
 				wake(key);
 			}
 		}
 
-		/** Fallow on the root: its version, its workspaces and the brief against `base`. */
+		/** Forgets what sessions wrote in root `key` before `at`: a run read it. */
+		function dropEdits(key: string, at: number): void {
+			for (const [file, list] of edits) {
+				if (!file.startsWith(`${key}\n`)) continue;
+				const left = list.filter((one) => one.at > at);
+				if (left.length === 0) edits.delete(file);
+				else edits.set(file, left);
+			}
+		}
+
+		/** Starts the next try after a failed run, some time later each time. */
+		function retry(key: string, failed: boolean): void {
+			const before = retries.get(key);
+			clearTimeout(before?.timer);
+			retries.delete(key);
+			const tries = before?.tries ?? 0;
+			const wait = failed ? RETRY_MS[tries] : undefined;
+			if (wait === undefined || ended()) return;
+			const timer = setTimeout(() => askRun(key), wait);
+			timer.unref?.();
+			retries.set(key, { tries: tries + 1, timer });
+		}
+
+		/** Asks for a run of each root in use whose history moved: a person committed or merged in a terminal. */
+		async function lookAround(): Promise<void> {
+			const ctx = live;
+			if (ctx === undefined) return;
+			const { sessions, roots } = store.value.value;
+			const used = new Set(
+				Object.values(sessions).flatMap((row) => (Date.now() - row.lastAt < ACTIVE_MS ? [row.root] : [])),
+			);
+			for (const [key, root] of Object.entries(roots)) if (used.has(key)) await lookAt(key, root, ctx);
+		}
+
+		async function lookAt(key: string, root: Root, ctx: Ctx<PiRoamPrincipal>): Promise<void> {
+			const via = viaOf(key);
+			const seen = commits.get(key);
+			if (via === undefined || root.base === "" || queue.busy(key)) return;
+			const at = await machineOf(via, root.machine, ctx);
+			if (at === undefined) return;
+			const now = await commitsOf(gitIn(at, root.root, ctx), root.base);
+			if (now.kind !== "ok" || now.stdout === seen) return;
+			// Kept now: a run that fails before it reads the history is not asked for again and again.
+			commits.set(key, now.stdout);
+			askRun(key);
+		}
+
+		const gitIn =
+			(at: MachineHost, cwd: string, ctx: Ctx<PiRoamPrincipal>): Git =>
+			(argv, limit) =>
+				run(at.env, argv, { cwd, limit, timeout: SMALL_TIMEOUT_MS }, ctx);
+
+		/** Fallow on the root: its version, its workspaces and the brief against the base. */
 		async function analyse(
 			via: string,
+			key: string,
 			root: Root,
 			base: string,
 			ctx: Ctx<PiRoamPrincipal>,
 			keep: (summary: BriefSummary) => void,
 		): Promise<RunOutcome> {
 			const at = await machineOf(via, root.machine, ctx);
-			if (at === undefined) return failed(UNREACHABLE, "");
-			const small = { cwd: root.root, limit: SMALL_LIMIT, timeout: SMALL_TIMEOUT_MS };
-			const version = await run(at.env, COMMANDS.version(), small, ctx);
-			if (version.kind !== "ok") return failureOf(version);
-			const installed = readVersion(version.stdout) ?? "unknown";
-			const workspaces = await run(at.env, COMMANDS.workspaces(), small, ctx);
-			const packages = workspaces.kind === "ok" ? readWorkspaces(parsed(workspaces.stdout)) : [];
-			const brief = await run(
-				at.env,
-				COMMANDS.brief(base),
-				{ cwd: root.root, limit: BRIEF_LIMIT, timeout: RUN_TIMEOUT_MS },
-				ctx,
+			if (at === undefined) return failed(UNREACHABLE);
+			const sameBase = root.base === "" || base === "" || root.base === base;
+			const history = await historyOf(gitIn(at, root.root, ctx), base, sameBase ? root.from?.commit : undefined);
+			if (history.kind === "no-commit") return failed("The repository has no commit yet.");
+			if (history.kind === "no-base")
+				return failed(`The repository has no branch "${history.base}". Choose another one in the settings.`);
+			if (history.kind === "failed") return failureOf(history.result);
+			commits.set(key, history.commits);
+			const known = sameBase ? store.value.value : { ...store.value.value, roots: {} };
+			const measured = measuredFrom(known, key, history.git, Date.now());
+			const cwdOf = (folder: string) => (folder === "" ? root.root : `${root.root}/${folder}`);
+			const claimed = Object.values(store.value.value.sessions).flatMap((row) =>
+				row.root === key ? Object.keys(row.files) : [],
 			);
-			if (brief.kind !== "ok") return { ...failureOf(brief), packages };
-			const json = parsed(brief.stdout);
-			if (json === undefined) return { ...failed("Fallow gave output that is not JSON.", ""), packages };
-			const summary = readBriefSummary(json);
+			const folders = await projectsOf(gitIn(at, root.root, ctx), claimed);
+			const packages: string[] = [];
+			const projects: { folder: string; summary: BriefSummary }[] = [];
+			for (const folder of folders) {
+				const workspaces = await run(
+					at.env,
+					COMMANDS.workspaces(),
+					{ cwd: cwdOf(folder), limit: SMALL_LIMIT, timeout: SMALL_TIMEOUT_MS },
+					ctx,
+				);
+				const inside = workspaces.kind === "ok" ? readWorkspaces(parsed(workspaces.stdout)) : [];
+				packages.push(
+					...(inside.length === 0 && folder !== "" ? [folder] : inside.map((one) => inRoot(folder, one))),
+				);
+				const brief = await run(
+					at.env,
+					COMMANDS.brief(measured.from?.commit ?? history.git.fork),
+					{ cwd: cwdOf(folder), limit: BRIEF_LIMIT, timeout: RUN_TIMEOUT_MS },
+					ctx,
+				);
+				if (brief.kind !== "ok") return { ...failureOf(brief), packages };
+				const json = parsed(brief.stdout);
+				if (json === undefined) return { ...failed("Fallow gave output that is not JSON."), packages };
+				projects.push({ folder, summary: readBriefSummary(json) });
+			}
+			const summary = joined(projects);
 			const { report } = summary;
 			keep(summary);
-			if (report.kind === "unsupported")
-				return {
-					kind: "status",
-					status: { kind: "unsupported", version: report.version === "unknown" ? installed : report.version },
-					packages,
-				};
-			if (report.kind === "invalid") return { ...failed(`Fallow's brief: ${report.reason}.`, ""), packages };
+			if (report.kind === "unsupported") {
+				const said = await gitIn(at, root.root, ctx)(COMMANDS.version(), SMALL_LIMIT);
+				const installed = said.kind === "ok" ? readVersion(said.stdout) : undefined;
+				const version = report.version === "unknown" ? (installed ?? "unknown") : report.version;
+				return { kind: "status", status: { kind: "unsupported", version }, packages };
+			}
+			if (report.kind === "invalid") return { ...failed(`Fallow's brief: ${report.reason}.`), packages };
 			return {
 				kind: "delta",
 				version: report.version,
 				complete: report.complete,
 				changes: report.changes,
 				packages,
+				base: history.base,
+				measured,
+				pending: history.git.pending,
+				maker: (change, among) =>
+					makerByText(
+						change,
+						among.map((session) => ({
+							session,
+							text: (edits.get(`${key}\n${change.file}`) ?? [])
+								.filter((one) => one.session === session)
+								.map((one) => one.text)
+								.join("\n"),
+						})),
+					),
 			};
 		}
 
@@ -546,6 +702,34 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			});
 		}
 
+		/**
+		 * Closes each card whose crossing no longer waits for it: the contract changed again or went back, the session
+		 * stopped, or the gate asks nobody now. The server does it because the worker of a session that only waits is not
+		 * there: the closed card wakes the call. To close a card that a person answered does nothing.
+		 */
+		function followCards(value: Store): void {
+			const asks = settings.value.value.gate === "ask";
+			const held = new Map<string, string>();
+			for (const row of Object.values(value.crossings))
+				if (row.state.kind === "held") held.set(row.state.request, row.consumer);
+			for (const [request, session] of held) cards.set(request, session);
+			for (const [request, session] of cards) {
+				if (asks && held.has(request)) continue;
+				cards.delete(request);
+				toEnd(() => closeCard(request, session));
+			}
+		}
+
+		async function closeCard(request: string, session: string): Promise<void> {
+			const ctx = live;
+			if (ctx === undefined) return;
+			try {
+				await (await ctx.get(Cards, { session: session as SessionId })).close({ request }, ctx);
+			} catch {
+				// The request is gone with its session, or its time is up.
+			}
+		}
+
 		/** Follows each open question of the store, and stops following the others. */
 		function followAsks(value: Store): void {
 			const asked = new Map<string, string>();
@@ -576,7 +760,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					const row = current.crossings[crossing];
 					const hidden = row === undefined || current.sessions[row.changer]?.private !== false;
 					// The store has no name of the owner of a Private session.
-					const by = (hidden ? undefined : outcome.answers?.[0]?.name) ?? "the owner";
+					const by = (hidden ? undefined : outcome.answers?.[0]?.name) ?? "";
 					return crossingEvent(
 						current,
 						crossing,
@@ -616,14 +800,16 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				const at = await machineOf(session, where.machine, ctx);
 				const found = at === undefined ? undefined : await repositoryOf(at, where.machine, where.folder, ctx);
 				if (found === undefined || found === null) return null;
-				vias.set(await knowRoot(where.machine, found, ctx), session);
+				const key = await knowRoot(where.machine, found, ctx);
+				vias.set(key, session);
+				const { salt } = store.value.value;
 				return {
 					machine: where.machine,
 					root: found.root,
-					repository: repositoryId(
-						store.value.value.salt,
-						repositoryKey({ machine: where.machine, repository: found.repository }),
-					),
+					repository: repositoryId(salt, repositoryKey({ machine: where.machine, repository: found.repository })),
+					tree: treeId(salt, key),
+					// The folder is one of the session that asks.
+					own: true,
 				};
 			},
 			claim: async ({ session, report }, ctx) => {
@@ -661,6 +847,13 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				if (file === undefined) return null;
 				const key = rootKey(report.machine, root);
 				vias.set(key, session);
+				if (report.text !== "") {
+					const edit = { session, text: report.text, at: Date.now() };
+					const list = edits.get(`${key}\n${file}`) ?? [];
+					edits.set(`${key}\n${file}`, [...list, edit].slice(-EDITS_KEPT));
+				}
+				clearTimeout(retries.get(key)?.timer);
+				retries.delete(key);
 				await store.update(
 					(current) =>
 						claim(salted(current, randomUUID()), {
@@ -682,6 +875,24 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				askRun(key);
 				return null;
 			},
+			look: async ({ session, where }, ctx) => {
+				const at = await machineOf(session, where.machine, ctx);
+				const found = at === undefined ? undefined : await repositoryOf(at, where.machine, where.folder, ctx);
+				if (found == null) return null;
+				const key = rootKey(where.machine, found.root);
+				const root = store.value.value.roots[key];
+				if (root !== undefined) await lookAt(key, root, ctx);
+				return null;
+			},
+			settle: async ({ id: crossing }, ctx) => {
+				await store.update((current) => {
+					const row = Object.values(current.crossings).find(
+						(one) => crossingKey(current.salt, one.id) === crossing,
+					);
+					return row === undefined ? current : crossingEvent(current, row.id, { kind: "settle", at: Date.now() });
+				}, ctx);
+				return null;
+			},
 			cross: async ({ session, cross }, ctx) => {
 				const allowed = !cross.private || settings.value.value.privateSessions;
 				if (!allowed) return null;
@@ -694,24 +905,42 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					root: cross.root,
 				};
 				const at = Date.now();
-				let row: CrossingRow | undefined;
-				let asks = false;
+				// Values of their own: a row of the store can not be read after its write.
+				let state: string | undefined;
+				let question: Question | undefined;
 				await store.update((current) => {
-					row = undefined;
-					asks = false;
+					state = undefined;
+					question = undefined;
 					// Too late: the gate let the call go, so the agent was told nothing.
 					if (cross.until !== null && Date.now() > cross.until) return current;
 					const { changer, file, change, contract } = cross;
 					const found = ensureCrossing(current, { changer, consumer: info, file, change, contract }, at);
 					if (found.row === undefined) return current;
 					const next = gateEvent(found.store, found.row, cross, at);
-					row = next.crossings[found.row.id];
-					asks = row?.state.kind === "asked" && found.row.state.kind !== "asked";
+					const row = next.crossings[found.row.id];
+					state = row?.state.kind;
+					if (row?.state.kind === "asked" && found.row.state.kind !== "asked") {
+						const { id: crossing, before, after, export: exported } = row;
+						const { excerpt = "", also: keys = [] } = cross.event.kind === "answer" ? cross.event : {};
+						const also = changesOf(next, changer)
+							.filter((one) => keys.includes(changeKey(next.salt, changer, one.file, one.export)))
+							.map((one) => ({ export: one.export, before: one.before, after: one.after }));
+						question = {
+							crossing,
+							changer,
+							file,
+							export: exported,
+							before,
+							after,
+							also,
+							excerpt,
+							private: cross.private,
+						};
+					}
 					return next;
 				}, ctx);
-				if (row === undefined) return null;
-				if (asks) ask(row, session);
-				return { state: row.state.kind };
+				if (question !== undefined) ask(question, session);
+				return state === undefined ? null : { state };
 			},
 			refresh: async () => {
 				for (const key of Object.keys(store.value.value.roots)) askRun(key);
@@ -732,32 +961,39 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 					return path === undefined ? [] : [path];
 				});
 				if (paths.length === 0) return { run: "ok", message: "None of the files is in the repository.", files: [] };
-				const result = await exclusive(rootKey(where.machine, root), () =>
-					run(at.env, COMMANDS.guard(paths), { cwd: root, limit: SMALL_LIMIT, timeout: RUN_TIMEOUT_MS }, ctx),
-				);
-				if (result.kind === "not-installed")
-					return { run: "no-fallow", message: "Fallow is not installed on the machine.", files: [] };
-				if (result.kind !== "ok") {
-					const failure = failureOf(result);
-					return {
-						run: "failed",
-						message: failure.status.kind === "failed" ? failure.status.message : "Fallow failed.",
-						files: [],
-					};
+				const projects = await byProject(gitIn(at, root, ctx), paths);
+				const rules: Rules["files"] = [];
+				for (const [folder, inProject] of projects) {
+					const inside = inProject.map((path) => (folder === "" ? path : path.slice(folder.length + 1)));
+					const result = await exclusive(rootKey(where.machine, root), () => {
+						const cwd = folder === "" ? root : `${root}/${folder}`;
+						const options = { cwd, limit: SMALL_LIMIT, timeout: RUN_TIMEOUT_MS };
+						return run(at.env, COMMANDS.guard(inside), options, ctx);
+					});
+					if (result.kind === "not-installed")
+						return { run: "no-fallow", message: "Fallow is not installed on the machine.", files: [] };
+					if (result.kind !== "ok") {
+						const failure = failureOf(result);
+						return {
+							run: "failed",
+							message: failure.status.kind === "failed" ? failure.status.message : "Fallow failed.",
+							files: [],
+						};
+					}
+					const read = readGuard(parsed(result.stdout));
+					if (read === undefined)
+						return { run: "failed", message: "Fallow's rules have an unknown shape.", files: [] };
+					rules.push(
+						...read.map((file) => ({
+							...file,
+							path: inRoot(folder, file.path),
+							allowedZones: [...file.allowedZones],
+							forbiddenCalls: [...file.forbiddenCalls],
+							notes: [...file.notes],
+						})),
+					);
 				}
-				const read = readGuard(parsed(result.stdout));
-				if (read === undefined)
-					return { run: "failed", message: "Fallow's rules have an unknown shape.", files: [] };
-				return {
-					run: "ok",
-					message: read.length === 0 ? "No rules for these files." : "",
-					files: read.map((file) => ({
-						...file,
-						allowedZones: [...file.allowedZones],
-						forbiddenCalls: [...file.forbiddenCalls],
-						notes: [...file.notes],
-					})),
-				};
+				return { run: "ok", message: rules.length === 0 ? "No rules for these files." : "", files: rules };
 			},
 			brief: async ({ session, where }, ctx) => {
 				const at = await machineOf(session, where.machine, ctx);
@@ -785,52 +1021,43 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 		};
 
 		/**
-		 * Asks the owner of the change of crossing `row`, in their session. The crossing is `asked` already, with no
+		 * Asks the owner of a change, in their session. The crossing is `asked` already, with no
 		 * request yet: the held call's hook never waits for the question.
 		 */
-		function ask(row: CrossingRow, session: string): void {
-			void work.run(async () => {
+		function ask(question: Question, session: string): void {
+			const { crossing } = question;
+			toEnd(async () => {
 				const ctx = live;
 				if (ctx === undefined) return;
 				let request = "";
 				try {
-					request = await raiseQuestion(row, session, ctx);
+					request = await raiseQuestion(question, session, ctx);
 				} catch {
-					await save((current) => crossingEvent(current, row.id, { kind: "released", request: "" }));
+					await save((current) => crossingEvent(current, crossing, { kind: "released", request: "" }));
 					return;
 				}
 				await save((current) => {
-					const now = current.crossings[row.id];
+					const now = current.crossings[crossing];
 					// The contract changed in the meantime: the question is about the earlier one, so it decides nothing.
-					if (now?.state.kind !== "asked" || now.state.request !== "" || !sameContract(now, row)) return current;
+					if (now?.state.kind !== "asked" || now.state.request !== "" || !sameContract(now, question))
+						return current;
 					const state = { ...now.state, request };
-					return { ...current, crossings: { ...current.crossings, [row.id]: { ...now, state } } };
+					return { ...current, crossings: { ...current.crossings, [crossing]: { ...now, state } } };
 				});
 			});
 		}
 
-		async function raiseQuestion(row: CrossingRow, session: string, ctx: Ctx<PiRoamPrincipal>): Promise<string> {
+		async function raiseQuestion(question: Question, session: string, ctx: Ctx<PiRoamPrincipal>): Promise<string> {
 			const value = store.value.value;
-			const person = value.sessions[row.changer]?.person ?? null;
-			const consumer = value.sessions[session];
-			const hidden = consumer?.private === true;
+			const person = value.sessions[question.changer]?.person ?? null;
+			if (value.crossings[question.crossing] === undefined) throw new Error("The crossing is gone.");
 			const raised = await raiseAsServer(
 				things,
 				AskRequest,
 				{
-					workspace: row.changer as WorkspaceId,
-					input: {
-						consumer: {
-							letter: consumer?.letter ?? "?",
-							name: hidden ? "a private session" : (consumer?.name ?? "a session"),
-							person: hidden ? null : (consumer?.person?.name ?? null),
-						},
-						file: hidden ? "a file" : row.file,
-						export: row.export,
-						before: row.before,
-						after: row.after,
-					},
-					why: "Another session is about to edit a file that uses your change.",
+					workspace: question.changer as WorkspaceId,
+					input: questionInput(question, value.sessions[session]),
+					why: "",
 					by: { kind: "thing", thing: id as ThingId },
 					// The held call waits no longer than this.
 					lasts: ASK_WAIT_MS,
@@ -849,10 +1076,17 @@ function gateEvent(store: Store, row: CrossingRow, cross: Cross, at: number): St
 	const held = { call, told: conversation };
 	switch (event.kind) {
 		case "hold":
-			return crossingEvent(store, row.id, { kind: "hold", conversation, request: event.request }, { call });
+			return crossingEvent(
+				store,
+				row.id,
+				{ kind: "hold", conversation, request: event.request, file: cross.file },
+				{ call },
+			);
 		case "tell":
 		case "released":
 			return crossingEvent(store, row.id, { kind: event.kind }, held);
+		case "stopped":
+			return crossingEvent(store, row.id, { kind: "released" }, { call });
 		case "told":
 			return markTold(store, row.id, held);
 		case "passed":
@@ -873,7 +1107,64 @@ function gateEvent(store: Store, row: CrossingRow, cross: Cross, at: number): St
 	}
 }
 
-function sameContract(a: CrossingRow, b: CrossingRow): boolean {
+type Sides = Pick<CrossingRow, "before" | "after">;
+
+/** What the owner of a change is asked: values of the crossing at the moment of the answer. */
+export type Question = Sides & {
+	readonly crossing: string;
+	readonly changer: string;
+	readonly file: string;
+	readonly export: string;
+	readonly also: readonly AlsoChanged[];
+	readonly excerpt: string;
+	/** Whether the session that asks was Private at the answer. */
+	readonly private: boolean;
+};
+
+/** What the owner sees of the question. Nothing of the session that asks, unless the store knows it as a public one. */
+export function questionInput(question: Question, consumer: Store["sessions"][string] | undefined): AskInput {
+	const shown = consumer !== undefined && !consumer.private && !question.private ? consumer : undefined;
+	return {
+		consumer: {
+			letter: consumer?.letter ?? "?",
+			name: shown?.name ?? null,
+			person: shown?.person?.name ?? null,
+		},
+		file: shown === undefined ? "" : question.file,
+		export: question.export,
+		before: question.before,
+		after: question.after,
+		also: [...question.also],
+		call: { tool: "edit", excerpt: shown === undefined ? "" : question.excerpt },
+	};
+}
+
+/**
+ * Which of the sessions that edited a file wrote `change`: the one whose calls have the most of its new words. A tie
+ * says nothing.
+ */
+export function makerByText(
+	change: Pick<ContractChange, "export" | "before" | "after">,
+	editors: readonly { readonly session: string; readonly text: string }[],
+): string | undefined {
+	const wordsOf = (text: string | null) => new Set(text?.match(/[\p{L}\p{N}_$]+/gu) ?? []);
+	const before = wordsOf(change.before);
+	const after = wordsOf(change.after);
+	const marks = [...(change.after === null ? before : after)].filter(
+		(word) => change.after === null || !before.has(word),
+	);
+	const scores = editors
+		.map(({ session, text }) => {
+			const words = wordsOf(text);
+			const named = words.has(change.export) ? 1 : 0;
+			return { session, score: named + 2 * marks.filter((word) => words.has(word)).length };
+		})
+		.sort((a, b) => b.score - a.score);
+	const [first, second] = scores;
+	return first === undefined || first.score === 0 || first.score === second?.score ? undefined : first.session;
+}
+
+function sameContract(a: Sides, b: Sides): boolean {
 	return a.before === b.before && a.after === b.after;
 }
 
@@ -890,8 +1181,10 @@ function parsed(text: string): unknown {
 	}
 }
 
-function failed(message: string, output: string): Extract<RunOutcome, { kind: "status" }> {
-	return { kind: "status", status: { kind: "failed", message, output } };
+/** A failed run. `why` goes to the log of the server only: it can name files, and the board is for everyone. */
+function failed(message: string, why?: unknown): Extract<RunOutcome, { kind: "status" }> {
+	if (why !== undefined && why !== "") console.error(`fallow.commons: ${message}`, why);
+	return { kind: "status", status: { kind: "failed", message } };
 }
 
 /** A command that did not end well, as a run's outcome. */
@@ -902,11 +1195,11 @@ function failureOf(result: Exclude<RunResult, { kind: "ok" }>): Extract<RunOutco
 		case "failed":
 			return failed(`Fallow stopped with exit code ${result.exitCode}.`, readFailure(result.output));
 		case "timeout":
-			return failed(`Fallow took longer than ${Math.round(result.timeout / 1000)} s.`, "");
+			return failed(`Fallow took longer than ${Math.round(result.timeout / 1000)} s.`);
 		case "too-large":
-			return failed(`Fallow's output is larger than ${Math.round(result.limit / 1024 / 1024)} MiB.`, "");
+			return failed(`Fallow's output is larger than ${Math.round(result.limit / 1024 / 1024)} MiB.`);
 		case "error":
-			return failed(result.message, "");
+			return failed("Fallow did not start.", result.message);
 	}
 }
 

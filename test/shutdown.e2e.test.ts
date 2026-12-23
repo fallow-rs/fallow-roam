@@ -28,7 +28,7 @@ function answerAtEnd(match: string): Promise<void> {
 	return reached.promise;
 }
 
-for (const match of ["--version", "audit"])
+for (const match of ["project", "audit"])
 	it(`writes nothing when the server ends at the answer of "fallow ${match}"`, async () => {
 		const failures: unknown[] = [];
 		const note = (error: unknown) => failures.push(error);

@@ -8,6 +8,7 @@ import { decide } from "../model/gate.ts";
 import { rootKey } from "../model/paths.ts";
 import { type Board, DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
 import { claim, crossingEvent, ran, started } from "../model/store.ts";
+import { questionInput } from "../server.ts";
 
 const SETTINGS = { ...DEFAULT_SETTINGS, privateSessions: true };
 const ROOT = "/work/app";
@@ -70,7 +71,7 @@ describe("a Private consumer on the board", () => {
 	it("can't be found from the reach of the change and the other files of the crossing", () => {
 		const board = boardOf(privateConsumer(), SETTINGS);
 		assert.equal(board.crossings.length, 1);
-		assert.equal(board.crossings[0]!.file, null);
+		assert.deepEqual(board.crossings[0]!.files, []);
 		assert.notDeepEqual(difference(board), [SECRET]);
 	});
 
@@ -111,7 +112,12 @@ describe("a session that becomes Private later", () => {
 	const crossed = () => {
 		const store = delta(claimed(claimed(EMPTY_STORE, "sa", CHANGE.file, 1), "sb", SECRET, 2), [CHANGE]);
 		const id = Object.keys(store.crossings)[0]!;
-		const held = crossingEvent(store, id, { kind: "hold", conversation: "CONVERSATION-sb", request: "REQUEST-1" });
+		const held = crossingEvent(store, id, {
+			kind: "hold",
+			conversation: "CONVERSATION-sb",
+			request: "REQUEST-1",
+			file: SECRET,
+		});
 		const asked = crossingEvent(held, id, {
 			kind: "answer",
 			choice: "ask",
@@ -143,9 +149,31 @@ describe("a session that becomes Private later", () => {
 		assert.match(JSON.stringify(boardOf(crossed().asked, SETTINGS).crossings[0]!.state), /PERSON-sa/);
 	});
 
-	it("never gives a request or a conversation to the board", () => {
+	it("never gives a conversation to the board, and a request of a public session only", () => {
+		const { held, asked } = crossed();
 		for (const store of Object.values(crossed()))
-			assert.doesNotMatch(JSON.stringify(boardOf(store, SETTINGS)), /REQUEST-|CONVERSATION-/);
+			assert.doesNotMatch(JSON.stringify(boardOf(store, SETTINGS)), /CONVERSATION-/);
+		// The board leads to the card: who may see it is Roam's own check.
+		assert.match(JSON.stringify(boardOf(held, SETTINGS)), /REQUEST-1/);
+		assert.match(JSON.stringify(boardOf(asked, SETTINGS)), /REQUEST-2/);
+		assert.doesNotMatch(JSON.stringify(boardOf(hide(held, "sb"), SETTINGS)), /REQUEST-/, "a card of B");
+		assert.doesNotMatch(JSON.stringify(boardOf(hide(asked, "sa"), SETTINGS)), /REQUEST-2/, "a question to A");
+	});
+
+	it("tells the reader of the card what the owner said, with no name of a Private owner", () => {
+		const { replied } = crossed();
+		const question = (store: Store) => boardOf(store, SETTINGS).crossings[0]!.question;
+		assert.deepEqual(question(replied), {
+			card: "REQUEST-1",
+			person: "PERSON-sa",
+			reply: { by: "PERSON-sa", says: "adopt" },
+		});
+		assert.deepEqual(question(hide(replied, "sa")), {
+			card: "REQUEST-1",
+			person: "",
+			reply: { by: "", says: "adopt" },
+		});
+		assert.equal(question(hide(replied, "sb")), null, "a card of a Private session");
 	});
 });
 
@@ -183,5 +211,47 @@ describe("the index of another session's worker", () => {
 		const store = claimed(claimed(EMPTY_STORE, "sa", CHANGE.file, 1), "sb", SECRET, 2, { private: true, root: tree });
 		assert.doesNotMatch(read(store, "sa"), /SECRET/);
 		assert.match(read(store, "sb"), /SECRET-tree/, "its own worker has it");
+	});
+});
+
+describe("the packages of the board", () => {
+	it("are the ones that a public session touches, from the moment that a session is Private", () => {
+		const both = claimed(claimed(EMPTY_STORE, "sa", CHANGE.file, 1), "sb", "web/x.ts", 2);
+		const store = delta(both, [{ ...CHANGE, consumers: ["api/r.ts"] }]);
+		assert.deepEqual(boardOf(store, SETTINGS).packages, ["api", "p", "web"]);
+		assert.deepEqual(boardOf(hide(store, "sb"), SETTINGS).packages, ["api", "p"]);
+	});
+});
+
+describe("the question to the owner of a change", () => {
+	const store = claimed(EMPTY_STORE, "sb", SECRET, 1);
+	const { export: exported, before, after } = CHANGE;
+	const question = {
+		crossing: "c",
+		changer: "sa",
+		file: SECRET,
+		export: exported,
+		before,
+		after,
+		also: [],
+		excerpt: "SECRET code",
+		private: false,
+	};
+
+	it("names a public session and shows its edit", () => {
+		const input = questionInput(question, store.sessions.sb);
+		assert.deepEqual([input.consumer.name, input.consumer.person, input.file], ["NAME-sb", "PERSON-sb", SECRET]);
+		assert.equal(input.call.excerpt, "SECRET code");
+	});
+
+	it("has nothing of a session that is Private, was Private at the answer, or is gone", () => {
+		for (const input of [
+			questionInput(question, hide(store, "sb").sessions.sb),
+			questionInput({ ...question, private: true }, store.sessions.sb),
+			questionInput(question, undefined),
+		]) {
+			assert.doesNotMatch(JSON.stringify(input), /SECRET|NAME-|PERSON-/);
+			assert.equal(input.export, exported, "the owner still sees their own change");
+		}
 	});
 });

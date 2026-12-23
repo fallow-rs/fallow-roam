@@ -33,11 +33,20 @@
 }
 
 .placeholder {
-	display: block;
 	block-size: var(--semantic-dimension-size-x-large);
 }
 
-:is(.strip, .mark)[data-mark="0"] {
+/* For a screen reader only. */
+.announced {
+	position: absolute;
+	overflow: hidden;
+	inline-size: 1px;
+	block-size: 1px;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+.strip[data-mark="0"] {
 	--mark: var(--semantic-color-background-fill-data-viz-700);
 	--pattern: repeating-linear-gradient(
 		45deg,
@@ -46,12 +55,12 @@
 	);
 }
 
-:is(.strip, .mark)[data-mark="1"] {
+.strip[data-mark="1"] {
 	--mark: var(--semantic-color-background-fill-data-viz-200);
 	--pattern: radial-gradient(color-mix(in srgb, var(--mark) 70%, transparent) 1.1px, transparent 1.4px) 0 0 / 5px 5px;
 }
 
-:is(.strip, .mark)[data-mark="2"] {
+.strip[data-mark="2"] {
 	--mark: var(--semantic-color-background-fill-data-viz-100);
 	--pattern: repeating-linear-gradient(
 		0deg,
@@ -60,7 +69,7 @@
 	);
 }
 
-:is(.strip, .mark)[data-mark="3"] {
+.strip[data-mark="3"] {
 	--mark: var(--semantic-color-background-fill-data-viz-500);
 	--pattern: repeating-linear-gradient(
 		90deg,
@@ -72,10 +81,14 @@
 /* The head. */
 
 .head {
-	display: flex;
-	flex-wrap: wrap;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
 	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small) var(--semantic-dimension-space-gap-small);
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.head p {
+	margin: 0;
 }
 
 .title {
@@ -84,25 +97,13 @@
 	font-weight: var(--semantic-font-weight-ui-emphasis);
 }
 
-.muted,
-.fresh {
+.muted {
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
 }
 
-.headEnd {
-	display: flex;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	margin-inline-start: auto;
-}
-
-.fresh {
-	font-variant-numeric: tabular-nums;
-}
-
 .quiet,
-.footnote {
+.how {
 	max-inline-size: 64ch;
 	margin: 0;
 	color: var(--semantic-color-text-secondary);
@@ -117,24 +118,26 @@
 	gap: var(--semantic-dimension-space-gap-x-small);
 }
 
-/* The bays. */
-
-.columns {
+.command {
 	display: flex;
-	justify-content: flex-end;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	margin-block-end: calc(-1 * var(--semantic-dimension-space-gap-small));
-	padding-inline-end: calc(var(--semantic-dimension-space-padding-medium) + 1px);
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-tertiary);
-	font-family: var(--semantic-font-family-code);
-	font-size: 0.8em;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-medium);
+	border: var(--hair);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-canvas);
 }
 
-.columns span {
-	inline-size: var(--cell);
-	text-align: center;
+.how {
+	padding-inline-start: 1.2em;
 }
+
+.how li {
+	margin-block-end: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* The bays. */
 
 .bay {
 	padding-block-start: var(--semantic-dimension-space-padding-medium);
@@ -211,6 +214,7 @@
 .stripHead:focus-visible,
 .crossingLine:focus-visible,
 .unclearHead:focus-visible,
+.code:focus-visible,
 .link:focus-visible {
 	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
 	outline-offset: var(--semantic-dimension-border-width-medium);
@@ -219,10 +223,9 @@
 
 .stripHead {
 	display: grid;
-	grid-template-columns: var(--semantic-dimension-size-medium) minmax(0, 1fr) auto auto;
-	align-items: center;
-	gap: 0 var(--semantic-dimension-space-gap-small);
-	min-block-size: var(--semantic-dimension-size-x-large);
+	grid-template-columns: minmax(var(--semantic-dimension-size-medium), max-content) minmax(0, 1fr);
+	gap: 0 var(--semantic-dimension-space-gap-medium);
+	min-block-size: 44px;
 	padding: 0;
 	padding-inline-end: var(--semantic-dimension-space-padding-medium);
 }
@@ -230,7 +233,6 @@
 .tab {
 	display: grid;
 	place-items: center;
-	align-self: stretch;
 	border-inline-end: var(--semantic-dimension-border-width-medium) solid var(--mark);
 	background: var(--pattern);
 	font-family: var(--semantic-font-family-code);
@@ -246,23 +248,44 @@
 .main {
 	display: flex;
 	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
 	min-inline-size: 0;
 	padding-block: var(--semantic-dimension-space-padding-small);
 }
 
-.stripName {
-	overflow: hidden;
-	font-weight: var(--semantic-font-weight-ui-selected);
-	text-overflow: ellipsis;
-	white-space: nowrap;
+.stripTop,
+.facts {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0 var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
 }
 
-.person {
+.stripName {
+	font-weight: var(--semantic-font-weight-ui-selected);
+	overflow-wrap: anywhere;
+}
+
+/* A session without a name of its own has its first message as its name: a closed strip shows two lines of it. */
+.stripHead[aria-expanded="false"] .stripName {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
 	overflow: hidden;
+}
+
+.facts {
+	gap: 0 var(--semantic-dimension-space-gap-medium);
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+.flow {
+	font-family: var(--semantic-font-family-code);
+	overflow-wrap: anywhere;
 }
 
 .doing {
@@ -270,58 +293,36 @@
 	overflow-wrap: anywhere;
 }
 
-.doing[data-tone],
-.state[data-tone] {
+.doing[data-tone] {
 	font-weight: var(--semantic-font-weight-ui-selected);
 }
 
-.doing[data-tone="warn"],
-.state[data-tone="warn"] {
+.doing[data-tone="wait"] {
 	color: var(--semantic-color-text-warning);
 }
 
-.doing[data-tone="ok"],
-.state[data-tone="ok"] {
+.doing[data-tone="ok"] {
 	color: var(--semantic-color-text-positive);
 }
 
-.counts {
-	display: flex;
-	gap: var(--semantic-dimension-space-gap-small);
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-tertiary);
-	font-family: var(--semantic-font-family-code);
-	white-space: nowrap;
-}
-
-.counts b {
-	color: var(--semantic-color-text-primary);
-	font-weight: var(--semantic-font-weight-ui-emphasis);
-	font-variant-numeric: tabular-nums;
-}
-
-.cells {
-	display: flex;
-	justify-content: flex-end;
-	gap: var(--semantic-dimension-space-gap-x-small);
-}
-
+/* The mix keeps the edge of a cell at 3:1 on its strip, also for the light marks. */
 .cells i {
+	display: inline-block;
 	box-sizing: border-box;
-	inline-size: var(--cell);
-	block-size: var(--semantic-dimension-size-x-small);
-	border: var(--hair);
+	flex: none;
+	inline-size: 1.4em;
+	block-size: 0.8em;
+	border: var(--semantic-dimension-border-width-medium) solid
+		color-mix(in srgb, var(--mark) 75%, var(--semantic-color-text-primary));
 	border-radius: var(--semantic-dimension-radius-small);
-	background: var(--semantic-color-background-canvas);
 }
 
 .cells i[data-cell="claim"] {
-	border: var(--semantic-dimension-border-width-medium) solid var(--mark);
-	background: color-mix(in srgb, var(--mark) 30%, var(--semantic-color-background-surface));
+	background: color-mix(in srgb, var(--mark) 45%, var(--semantic-color-background-surface));
 }
 
 .cells i[data-cell="reach"] {
-	border: var(--semantic-dimension-border-width-medium) dashed var(--mark);
+	border-style: dashed;
 }
 
 .cells i[data-crossing] {
@@ -329,40 +330,61 @@
 	outline-offset: 1px;
 }
 
+.cells li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 var(--semantic-dimension-space-gap-small);
+	padding-block: var(--semantic-dimension-space-padding-xx-small);
+}
+
 .stripDetail {
 	display: flex;
 	flex-direction: column;
 	align-items: start;
-	gap: var(--semantic-dimension-space-gap-small);
+	gap: var(--semantic-dimension-space-gap-medium);
 	padding: var(--semantic-dimension-space-padding-medium);
-	padding-inline-start: calc(var(--semantic-dimension-size-medium) + var(--semantic-dimension-space-gap-small));
 	border-block-start: var(--hair);
 }
 
-.pathsTitle {
+.label {
 	margin: 0;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
 	font-weight: var(--semantic-font-weight-ui-selected);
 }
 
-.paths {
+.paths,
+.cells {
 	margin: 0;
 	padding: 0;
 	list-style: none;
 }
 
 .paths li {
-	padding-block: var(--semantic-dimension-space-padding-xxx-small);
+	padding-block: var(--semantic-dimension-space-padding-xx-small);
 }
 
 .path,
 .name {
 	font: var(--semantic-typography-code-secondary);
-	overflow-wrap: anywhere;
+	overflow-wrap: break-word;
+}
+
+/* In a heading: the size of the heading, less what the code font is larger. */
+.titleName {
+	font-family: var(--semantic-font-family-code);
+	font-size: 0.9em;
+	overflow-wrap: break-word;
+}
+
+.folder {
+	color: var(--semantic-color-text-secondary);
 }
 
 .link {
+	display: inline-flex;
+	align-items: center;
 	color: var(--semantic-color-text-link);
 	font: var(--semantic-typography-ui-tertiary);
 }
@@ -375,8 +397,9 @@
 	grid-template-columns: auto minmax(0, 1fr) auto;
 	align-items: baseline;
 	gap: var(--semantic-dimension-space-gap-small);
-	min-block-size: var(--semantic-dimension-size-medium);
-	padding: var(--semantic-dimension-space-padding-small);
+	min-block-size: var(--semantic-dimension-size-large);
+	align-content: center;
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium);
 	border-radius: var(--semantic-dimension-radius-small);
 }
 
@@ -388,42 +411,64 @@
 }
 
 .cross {
-	color: var(--semantic-color-text-warning);
+	color: var(--semantic-color-text-secondary);
 	font-weight: var(--semantic-font-weight-ui-emphasis);
 }
 
 .crossingText {
-	overflow-wrap: anywhere;
+	overflow-wrap: break-word;
+}
+
+/* What the crossing needs, in words. Only the ones that wait for a person have a colour. */
+.tag {
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	border: var(--hair);
+	border-radius: var(--semantic-dimension-radius-full);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	white-space: nowrap;
+}
+
+.tag:is([data-kind="held"], [data-kind="asked"]) {
+	border-color: var(--semantic-color-border-warning);
+	color: var(--semantic-color-text-warning);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.tag[data-kind="aligned"] {
+	border-color: var(--semantic-color-border-positive);
+	color: var(--semantic-color-text-positive);
 }
 
 .crossing {
-	container-type: inline-size;
-	padding: var(--semantic-dimension-space-padding-large);
-	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-warning);
+	border: var(--hair);
 	border-radius: var(--semantic-dimension-radius-small);
 	background: var(--semantic-color-background-surface);
 }
 
-.crossing[data-commons-crossing="aligned"] {
-	border-color: var(--semantic-color-border-positive);
+.crossing:is([data-commons-crossing="held"], [data-commons-crossing="asked"]) {
+	border-color: var(--semantic-color-border-warning);
 }
 
-.alignedName {
-	margin: 0 0 var(--semantic-dimension-space-gap-small);
-	font: inherit;
+.crossingDetail {
+	container-type: inline-size;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	padding: var(--semantic-dimension-space-padding-medium);
+	border-block-start: var(--hair);
 }
 
-.sidesBox,
 .card {
 	display: flex;
 	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-small);
+	gap: var(--semantic-dimension-space-gap-medium);
 }
 
 .sides {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
-	gap: var(--semantic-dimension-space-gap-medium);
+	gap: var(--semantic-dimension-space-gap-large);
 }
 
 .side {
@@ -433,29 +478,24 @@
 	min-inline-size: 0;
 }
 
-.sideHead {
+.reveal {
 	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small) var(--semantic-dimension-space-gap-small);
+	flex-direction: column;
+	align-items: start;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
 }
 
-.sideTitle {
-	font-weight: var(--semantic-font-weight-ui-selected);
+/* The button has no box, so its text stands on the line of the text around it. */
+.reveal > button {
+	margin-inline-start: calc(-1 * var(--semantic-dimension-space-padding-x-small));
 }
 
-.mark {
-	display: inline-grid;
-	flex: none;
-	place-items: center;
-	box-sizing: border-box;
-	min-inline-size: var(--semantic-dimension-size-inline-element);
-	block-size: var(--semantic-dimension-size-inline-element);
-	border: var(--semantic-dimension-border-width-medium) solid var(--mark);
-	border-radius: var(--semantic-dimension-radius-small);
-	font: var(--semantic-typography-ui-tertiary);
-	font-family: var(--semantic-font-family-code);
-	font-weight: var(--semantic-font-weight-ui-emphasis);
+.revealed {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	inline-size: 100%;
 }
 
 .code {
@@ -465,7 +505,9 @@
 	border-radius: var(--semantic-dimension-radius-small);
 	background: var(--semantic-color-background-canvas);
 	font: var(--semantic-typography-code-secondary);
-	overflow-wrap: anywhere;
+	max-block-size: 18lh;
+	overflow: auto;
+	overflow-wrap: break-word;
 	tab-size: 2;
 	white-space: pre-wrap;
 	-webkit-user-select: text;
@@ -497,6 +539,16 @@
 	color: var(--semantic-color-text-positive);
 }
 
+/* What the other side does not have. */
+.changed {
+	padding-block: 1px;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: color-mix(in srgb, currentColor 16%, transparent);
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+}
+
 .line[data-sign="-"]::before {
 	content: "- ";
 }
@@ -511,10 +563,6 @@
 	font: var(--semantic-typography-ui-tertiary);
 }
 
-.place {
-	color: var(--semantic-color-text-secondary);
-}
-
 .state {
 	margin: 0;
 	font: var(--semantic-typography-ui-tertiary);
@@ -522,10 +570,12 @@
 
 /* The request cards. */
 
-.cardLine {
-	margin: 0;
-	max-inline-size: 64ch;
+.actions > :is(button, a) {
+	max-inline-size: 100%;
+	block-size: auto;
+	min-block-size: var(--semantic-dimension-size-medium);
 	overflow-wrap: anywhere;
+	white-space: normal;
 }
 
 .actions {
@@ -534,48 +584,39 @@
 	gap: var(--semantic-dimension-space-gap-small);
 }
 
-/* A finger needs 44 px. The buttons of Elanor are 32 px high at every width. */
+/* A finger needs 44 px. The buttons of Elanor are 32 px high, or less, at every width. */
 @media (width < 48rem), (pointer: coarse) {
-	.actions > button {
+	.actions > :is(button, a),
+	.reveal > button,
+	.headEnd > button,
+	.command > button,
+	.crossingLine,
+	.unclearHead,
+	.link {
 		min-block-size: 44px;
+	}
+
+	.headEnd > button,
+	.command > button {
+		min-inline-size: 44px;
 	}
 }
 
-@container (width >= 32rem) {
+@container (width >= 34rem) {
 	.sides {
 		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 	}
 }
 
-/* A narrow pane or a phone: the counts and the cells go below the name. */
-@container (width < 30rem) {
-	.stripHead {
-		grid-template-rows: auto auto;
-		grid-template-columns: var(--semantic-dimension-size-medium) minmax(0, 1fr) auto;
+/* A narrow pane, or large text: what the crossing needs goes below its name. */
+@container (width < 24rem) {
+	.crossingLine {
+		grid-template-columns: auto minmax(0, 1fr);
 	}
 
-	.tab {
-		grid-row: 1 / span 2;
-	}
-
-	.main {
-		grid-column: 2 / span 2;
-		padding-block-end: var(--semantic-dimension-space-padding-xx-small);
-	}
-
-	.counts,
-	.cells {
-		grid-row: 2;
-		padding-block-end: var(--semantic-dimension-space-padding-small);
-	}
-
-	.cells i,
-	.columns span {
-		inline-size: var(--semantic-dimension-size-inline-element);
-	}
-
-	.stripDetail {
-		padding-inline-start: var(--semantic-dimension-space-padding-medium);
+	.tag {
+		grid-column: 2;
+		justify-self: start;
 	}
 }
 
@@ -590,5 +631,9 @@
 @media (forced-colors: active) {
 	.cells i[data-cell="claim"] {
 		background: CanvasText;
+	}
+
+	.changed {
+		text-decoration: underline;
 	}
 }

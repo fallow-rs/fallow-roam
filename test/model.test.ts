@@ -10,6 +10,7 @@ import { changeKey, contractKey } from "../model/keys.ts";
 import { normalize, repoPath, rootKey } from "../model/paths.ts";
 import { DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
 import {
+	ACTIVE_MS,
 	changesOf,
 	claim,
 	crossingEvent,
@@ -17,6 +18,7 @@ import {
 	ensureCrossing,
 	forget,
 	letterOf,
+	newRoot,
 	ran,
 	started,
 } from "../model/store.ts";
@@ -89,15 +91,15 @@ function scene(): Store {
 
 describe("the crossing state machine", () => {
 	it("goes open, held, adopting, aligned", () => {
-		let state = step({ kind: "open" }, { kind: "hold", conversation: "1", request: "r1" });
-		assert.deepEqual(state, { kind: "held", conversation: "1", request: "r1" });
+		let state = step({ kind: "open" }, { kind: "hold", conversation: "1", request: "r1", file: "f" });
+		assert.deepEqual(state, { kind: "held", conversation: "1", request: "r1", file: "f" });
 		state = step(state, { kind: "answer", choice: "adopt", by: "Jonas", at: 5 });
 		assert.deepEqual(state, { kind: "adopting", by: "Jonas" });
 		assert.deepEqual(step(state, { kind: "edited", at: 9 }), { kind: "aligned", by: "Jonas", at: 9 });
 	});
 
 	it("goes held, asked, then the owner's reply decides", () => {
-		const held = step({ kind: "open" }, { kind: "hold", conversation: "1", request: "r1" });
+		const held = step({ kind: "open" }, { kind: "hold", conversation: "1", request: "r1", file: "f" });
 		const asked = step(held, {
 			kind: "answer",
 			choice: "ask",
@@ -105,7 +107,7 @@ describe("the crossing state machine", () => {
 			at: 5,
 			asked: { person: "Mira", request: "r2" },
 		});
-		assert.deepEqual(asked, { kind: "asked", person: "Mira", request: "r2" });
+		assert.deepEqual(asked, { kind: "asked", person: "Mira", request: "r2", file: "f" });
 		assert.deepEqual(step(asked, { kind: "reply", request: "r2", reply: "proceed", by: "Mira", at: 6 }), {
 			kind: "proceeded",
 			by: "Mira",
@@ -119,9 +121,11 @@ describe("the crossing state machine", () => {
 
 	it("ignores an event that does not apply, and releases a hold with no answer", () => {
 		const aligned = { kind: "aligned", by: "Jonas", at: 9 } as const;
-		assert.equal(step(aligned, { kind: "hold", conversation: "1", request: "r" }), aligned);
+		assert.equal(step(aligned, { kind: "hold", conversation: "1", request: "r", file: "f" }), aligned);
 		assert.equal(step(aligned, { kind: "released" }), aligned);
-		assert.deepEqual(step({ kind: "held", conversation: "1", request: "r" }, { kind: "released" }), { kind: "open" });
+		assert.deepEqual(step({ kind: "held", conversation: "1", request: "r", file: "f" }, { kind: "released" }), {
+			kind: "open",
+		});
 		assert.deepEqual(step({ kind: "open" }, { kind: "tell" }), { kind: "adopting", by: "agent" });
 	});
 });
@@ -145,20 +149,25 @@ describe("claims and runs", () => {
 		assert.equal(row?.changer, "sa");
 		assert.equal(row?.consumer, "sb");
 		assert.deepEqual(row?.others, ["apps/api/src/routes/refunds.ts"]);
-		store = crossingEvent(store, row!.id, { kind: "hold", conversation: "1", request: "r1" });
+		store = crossingEvent(store, row!.id, { kind: "hold", conversation: "1", request: "r1", file: "f" });
 		store = delta(store, [CHANGE], 30);
 		assert.equal(store.crossings[row!.id]?.state.kind, "held");
 	});
 
-	it("drops a crossing whose change is gone, and keeps an aligned one", () => {
+	it("drops a crossing whose change is gone, and turns one that the consumer had followed", () => {
 		let store = claimed(scene(), "sb", "apps/web/src/account/refund-dialog.tsx", 11);
 		store = delta(store, [CHANGE], 20);
 		const id = Object.keys(store.crossings)[0]!;
 		assert.deepEqual(delta(store, [], 30).crossings, {}, "reverted: gone");
-		store = crossingEvent(store, id, { kind: "tell" });
+		store = crossingEvent(store, id, { kind: "tell" }, { call: "held", told: "1" });
 		store = claimed(store, "sb", "apps/web/src/account/refund-dialog.tsx", 25);
 		assert.equal(store.crossings[id]?.state.kind, "aligned", "the consumer's edit after adopt aligns it");
-		assert.equal(delta(store, [], 30).crossings[id]?.state.kind, "aligned");
+		const back = delta(store, [], 30).crossings[id]!;
+		assert.deepEqual(
+			[back.state.kind, back.undone, back.before, back.after],
+			["open", true, CHANGE.after, CHANGE.before],
+			"the consumer now uses a contract that is not there",
+		);
 	});
 
 	it("raises no crossing for an added export or a body-only edit", () => {
@@ -173,16 +182,31 @@ describe("claims and runs", () => {
 		let store = claimed(scene(), "sb", "apps/web/src/account/refund-dialog.tsx", 11);
 		store = delta(store, [CHANGE], 20);
 		store = claimed(store, "sa", CHANGE.file, 21);
-		store = ran(
-			store,
-			KEY,
-			{ kind: "status", status: { kind: "failed", message: "exit 2", output: "boom" } },
-			22,
-			23,
-		);
+		store = ran(store, KEY, { kind: "status", status: { kind: "failed", message: "exit 2" } }, 22, 23);
 		assert.equal(store.roots[KEY]?.changes.length, 1);
 		assert.equal(store.roots[KEY]?.dirtySince, 21);
 		assert.equal(Object.values(store.crossings)[0]?.stale, true);
+	});
+
+	it("stays marked for a new run after an edit during the run, also when it was marked before", () => {
+		const running = started(claimed(EMPTY_STORE, "sa", CHANGE.file, 1), KEY, 2);
+		const store = claimed(running, "sb", "README.md", 3);
+		const outcome = { kind: "delta", version: "4.0.0", complete: true, changes: [], packages: [] } as const;
+		assert.equal(ran(store, KEY, outcome, 2, 4).roots[KEY]?.dirtySince, 3);
+		assert.equal(ran(running, KEY, outcome, 2, 4).roots[KEY]?.dirtySince, null);
+	});
+
+	it("keeps a work tree with no edit yet for a time: a session can know it from a brief", () => {
+		const tree = rootKey("m1", "/work/tree");
+		const store = scene();
+		const known = {
+			...store,
+			roots: { ...store.roots, [tree]: newRoot("m1", "/work/tree", `${ROOT}/.git`) },
+		};
+		const outcome = { kind: "delta", version: "4.0.0", complete: true, changes: [], packages: [] } as const;
+		const briefed = ran(started(known, tree, 20), tree, outcome, 20, 21);
+		assert.ok(tree in briefed.roots);
+		assert.ok(!(tree in delta(briefed, [CHANGE], 22 + ACTIVE_MS).roots), "not for ever");
 	});
 
 	it("makes a crossing for the gate before the consumer claims the file", () => {
@@ -272,7 +296,7 @@ describe("the board", () => {
 		let store = claimed(scene(), "sb", "apps/web/src/account/refund-dialog.tsx", 11);
 		store = delta(store, [CHANGE], 20);
 		const id = Object.keys(store.crossings)[0]!;
-		store = crossingEvent(store, id, { kind: "tell" });
+		store = crossingEvent(store, id, { kind: "tell" }, { call: "held", told: "1" });
 		store = claimed(store, "sb", "apps/web/src/account/refund-dialog.tsx", 25);
 		const board = boardOf(store, DEFAULT_SETTINGS);
 		assert.deepEqual(
@@ -319,7 +343,7 @@ describe("the board", () => {
 		const { entry } = decision;
 		assert.deepEqual([entry.before, entry.after, entry.changedFile, entry.changer.name], [null, null, null, null]);
 		const text = briefFor(entry, "x.tsx", "tell");
-		assert.match(text, /a private session/);
+		assert.match(text, /A private session/);
 		assert.doesNotMatch(text, /quoteRefund|refund\.ts/);
 	});
 
@@ -373,7 +397,8 @@ describe("the gate", () => {
 			15,
 		);
 		const told = crossingEvent(made.store, made.row!.id, { kind: "tell" }, { call: "held", told: "1" });
-		assert.deepEqual(decide(indexOf(told, DEFAULT_SETTINGS, "sb"), call), { kind: "pass", why: "told" });
+		const passed = decide(indexOf(told, DEFAULT_SETTINGS, "sb"), call);
+		assert.equal(passed.kind === "pass" && passed.why, "told");
 		assert.equal(decide(indexOf(made.store, DEFAULT_SETTINGS, "sb"), { ...call, conversation: "20" }).kind, "hold");
 	});
 
@@ -390,9 +415,9 @@ describe("the gate", () => {
 		assert.equal(decision.kind, "hold");
 		if (decision.kind !== "hold") return;
 		const text = briefFor(decision.entry, decision.file, "adopt");
-		assert.match(text, /session A "Refund partial sailings" changed the contract of `quoteRefund`/);
-		assert.match(text, /After: {2}quoteRefund\(booking: Booking, legs: LegId\[\]\): Quote/);
-		assert.match(text, /adopt their contract/);
+		assert.match(text, /Session A "Refund partial sailings" changed the contract of `quoteRefund`/);
+		assert.match(text, /New contract: «quoteRefund\(booking: Booking, legs: LegId\[\]\): Quote»/);
+		assert.match(text, /A person decided: follow the new contract/);
 	});
 
 	it("holds an edit that uses a removed export, and says that it is gone", () => {
@@ -402,7 +427,7 @@ describe("the gate", () => {
 		if (decision.kind !== "hold") return;
 		const text = briefFor(decision.entry, decision.file, "tell");
 		assert.match(text, /removed `quoteRefund`/);
-		assert.match(text, /does not use the export/);
+		assert.match(text, /New contract: none, the export is gone/);
 		assert.doesNotMatch(text, /private/);
 	});
 });

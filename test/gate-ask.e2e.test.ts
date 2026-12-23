@@ -10,6 +10,7 @@ import {
 	dialog,
 	EDIT_DIALOG_NEW,
 	EDIT_DIALOG_OLD,
+	REVERT_CONTRACT,
 	Scene,
 	toolResults,
 } from "./scene.ts";
@@ -37,7 +38,7 @@ it("ask: a person adopts their contract; the agent rewrites the call; the crossi
 	await scene.answer(card.request, { choice: "adopt" });
 	const view = await scene.said(b, "Done.");
 	const [first] = toolResults(view);
-	assert.match(first!, /A person chose: adopt their contract/);
+	assert.match(first!, /A person decided: follow the new contract/);
 	assert.match(dialog(scene), /booking\.legs\.map/);
 	const board = await scene.boardWhen(
 		(now) => now.crossings.some((row) => row.state.kind === "aligned"),
@@ -68,41 +69,113 @@ it("ask: a person proceeds on the old contract; the edit runs and the crossing s
 
 it("ask: the person asks the owner; the owner's answer reaches the held call", async () => {
 	scene = await Scene.start({ gate: "ask" });
-	await changeContract(scene);
+	const { mira } = await changeContract(scene);
 	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, EDIT_DIALOG_NEW, "Done."]);
 	await scene.send(b);
 	const card = await scene.request("crossing");
 	assert.equal((card.input as { askable: boolean }).askable, true);
 	await scene.answer(card.request, { choice: "ask" });
-	const question = await scene.request("ask");
+	const question = await scene.request("ask", mira);
 	const input = question.input as { export: string; file: string };
 	assert.equal(input.export, "quoteRefund");
 	assert.equal(input.file, DIALOG);
 	await scene.boardWhen((now) => now.crossings.some((row) => row.state.kind === "asked"), "the asked crossing");
-	await scene.answer(question.request, { reply: "adopt" });
+	await scene.answer(question.request, { reply: "adopt" }, mira);
 	const view = await scene.said(b, "Done.");
-	assert.match(toolResults(view)[0]!, /adopt their contract/);
-	await scene.boardWhen((now) => now.crossings.some((row) => row.state.kind === "aligned"), "aligned");
+	assert.match(toolResults(view)[0]!, /A person decided: follow the new contract/);
+	const board = await scene.boardWhen((now) => now.crossings.some((row) => row.state.kind === "aligned"), "aligned");
+	const { card: from, reply } = board.crossings[0]!.question!;
+	assert.deepEqual([from, reply?.says], [card.request, "adopt"], "the card says what the owner answered");
 });
 
-it("ask: the contract changes again while the card is open; Adopt gives the newest one, and only that one aligns", async () => {
+it("ask: the contract changes again while the card is open; the old card goes, and a new one asks about the newest", async () => {
 	scene = await Scene.start({ gate: "ask" });
 	const { a } = await changeContract(scene, [CHANGE_AGAIN, "Again."]);
-	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, EDIT_DIALOG_NEW, "Done."]);
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, EDIT_DIALOG_OLD, EDIT_DIALOG_NEW, "Done."]);
 	await scene.send(b);
 	const card = await scene.request("crossing");
 	await scene.send(a);
 	await scene.said(a, "Again.");
-	await scene.boardWhen((now) => /at: Date/.test(now.crossings[0]?.after ?? ""), "the newest contract");
-	await scene.answer(card.request, { choice: "adopt" });
-	const [first] = toolResults(await scene.said(b, "Done."));
-	assert.match(first!, /After: .*legs: readonly LegId\[\], at: Date\)/);
-	assert.match(first!, /changed again after that/);
+	assert.equal((await scene.settled(card.request)).why, "withdrawn");
+	const newest = await scene.request("crossing");
+	assert.notEqual(newest.request, card.request);
+	assert.match((newest.input as { after: string }).after, /at: Date/);
+	await scene.answer(newest.request, { choice: "adopt" });
+	const [first, second] = toolResults(await scene.said(b, "Done."));
+	assert.match(first!, /changed the contract again/);
+	assert.match(second!, /New contract: .*legs: readonly LegId\[\], at: Date\): Quote»/);
 	const board = await scene.boardWhen(
 		(now) => now.crossings.some((row) => row.state.kind === "aligned"),
 		"the aligned crossing",
 	);
 	assert.match(board.crossings[0]!.after!, /at: Date/, "aligned on the newest contract");
+});
+
+it("ask: the change is taken back while the card is open; the card goes and the edit runs", async () => {
+	scene = await Scene.start({ gate: "ask" });
+	const { a } = await changeContract(scene, [REVERT_CONTRACT, "Back."]);
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, "Done."]);
+	await scene.send(b);
+	const card = await scene.request("crossing");
+	await scene.send(a);
+	assert.equal((await scene.settled(card.request)).why, "withdrawn");
+	const [first] = toolResults(await scene.said(b, "Done."));
+	assert.doesNotMatch(first!, /blocked/);
+	assert.match(dialog(scene), /You get back/);
+});
+
+it("ask: a person stops the session while the card is open; the card goes, and the next edit asks again", async () => {
+	scene = await Scene.start({ gate: "ask" });
+	await changeContract(scene);
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, EDIT_DIALOG_OLD, "Done."]);
+	await scene.send(b);
+	const card = await scene.request("crossing");
+	await scene.boardWhen((now) => now.crossings[0]?.state.kind === "held", "the held crossing");
+	await scene.stop(b);
+	assert.equal((await scene.settled(card.request)).why, "withdrawn");
+	await scene.boardWhen((now) => now.crossings[0]?.state.kind === "open", "the open crossing");
+	assert.doesNotMatch(dialog(scene), /You get back/);
+	await scene.send(b, "Go on.");
+	const next = await scene.request("crossing");
+	assert.notEqual(next.request, card.request);
+});
+
+it("ask: the gate goes off while the card is open; the card goes and the edit runs", async () => {
+	scene = await Scene.start({ gate: "ask" });
+	await changeContract(scene);
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, "Done."]);
+	await scene.send(b);
+	const card = await scene.request("crossing");
+	await scene.as(async (ctx) => (await scene!.configure(ctx)).setGate({ gate: "off" }, ctx));
+	assert.equal((await scene.settled(card.request)).why, "withdrawn");
+	await scene.said(b, "Done.");
+	assert.match(dialog(scene), /You get back/);
+	await scene.boardWhen((now) => now.crossings[0]?.state.kind === "open", "no held crossing");
+});
+
+it("ask: the gate goes to Tell while the card is open; the card goes and the agent gets the contract", async () => {
+	scene = await Scene.start({ gate: "ask" });
+	await changeContract(scene);
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, EDIT_DIALOG_NEW, "Done."]);
+	await scene.send(b);
+	const card = await scene.request("crossing");
+	await scene.as(async (ctx) => (await scene!.configure(ctx)).setGate({ gate: "tell" }, ctx));
+	assert.equal((await scene.settled(card.request)).why, "withdrawn");
+	const [first] = toolResults(await scene.said(b, "Done."));
+	assert.match(first!, /write the edit for the new contract/);
+	await scene.boardWhen((now) => now.crossings[0]?.state.kind === "aligned", "the aligned crossing");
+});
+
+it("ask: a person stops the session while the owner is asked; the crossing is open again", async () => {
+	scene = await Scene.start({ gate: "ask" });
+	const { mira } = await changeContract(scene);
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, "Done."]);
+	await scene.send(b);
+	await scene.answer((await scene.request("crossing")).request, { choice: "ask" });
+	await scene.request("ask", mira);
+	await scene.boardWhen((now) => now.crossings[0]?.state.kind === "asked", "the asked crossing");
+	await scene.stop(b);
+	await scene.boardWhen((now) => now.crossings[0]?.state.kind === "open", "the open crossing");
 });
 
 it("ask: the owner of a Private change is asked, and the card tells nothing of the change", async () => {
@@ -118,9 +191,9 @@ it("ask: the owner of a Private change is asked, and the card tells nothing of t
 	await scene.answer(card.request, { choice: "ask" });
 	const question = await scene.request("ask");
 	const asked = await scene.boardWhen((now) => now.crossings[0]?.state.kind === "asked", "the asked crossing");
-	assert.deepEqual(asked.crossings[0]!.state, { kind: "asked", person: "" });
+	assert.deepEqual(asked.crossings[0]!.state, { kind: "asked", person: "", file: DIALOG, request: "" });
 	await scene.answer(question.request, { reply: "adopt" });
 	const [first] = toolResults(await scene.said(b, "Done."));
-	assert.match(first!, /the owner of a private session says that .* must follow their new contract/);
+	assert.match(first!, /The owner of a private session says that .* must follow their new contract/);
 	assert.doesNotMatch(first!, /quoteRefund|refund\.ts|Secret work/);
 });

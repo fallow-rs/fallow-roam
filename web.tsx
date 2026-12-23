@@ -8,7 +8,7 @@ import { CommonsPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { commonsPlugin } from "./plugin.ts";
 import { CommonsPaneView } from "./web/board.tsx";
-import { AskCard, CrossingCard } from "./web/cards.tsx";
+import { AskCard, AskTitle, CrossingCard, CrossingTitle } from "./web/cards.tsx";
 import { ComposerChip, HeaderChip } from "./web/chip.tsx";
 import { CommonsSettings, SETTINGS_READ } from "./web/settings.tsx";
 
@@ -24,8 +24,13 @@ export default defineFacet((_host, self) => {
 	requestForm(self, CrossingRequest, CrossingCard, {
 		title: messages.message("crossingTitle"),
 		icon: CallSplitIcon,
+		description: CrossingTitle,
 	});
-	requestForm(self, AskRequest, AskCard, { title: messages.message("askTitle"), icon: CallSplitIcon });
+	requestForm(self, AskRequest, AskCard, {
+		title: messages.message("askTitle"),
+		icon: CallSplitIcon,
+		description: AskTitle,
+	});
 	self.contribute(SessionParts, [
 		{ slot: "header", part: commonsPlugin.id("chip"), component: HeaderChip },
 		sidePart({

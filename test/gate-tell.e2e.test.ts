@@ -22,10 +22,11 @@ it("tell: the gate tells the agent the new contract one time, then the edit goes
 	const [first, second] = toolResults(view);
 	assert.match(
 		first!,
-		/Tool call blocked: Fallow Commons: session A "Partial refunds" changed the contract of `quoteRefund`/,
+		/Tool call blocked: Fallow Commons paused this edit\. Nothing was written to .*, and your edit has no error/,
 	);
-	assert.match(first!, /Before: function quoteRefund\(booking: Booking\): Quote/);
-	assert.match(first!, /After: {2}function quoteRefund\(booking: Booking, legs: readonly LegId\[\]\): Quote/);
+	assert.match(first!, /Session A "Partial refunds" changed the contract of `quoteRefund`/);
+	assert.match(first!, /Old contract: «function quoteRefund\(booking: Booking\): Quote»/);
+	assert.match(first!, /New contract: «function quoteRefund\(booking: Booking, legs: readonly LegId\[\]\): Quote/);
 	assert.doesNotMatch(second!, /blocked/, "told one time, then passed");
 	assert.match(dialog(scene), /booking\.legs\.map/);
 	const board = await scene.boardWhen(
@@ -35,7 +36,7 @@ it("tell: the gate tells the agent the new contract one time, then the edit goes
 	const [crossing] = board.crossings;
 	assert.equal(crossing!.changer.session, a);
 	assert.equal(crossing!.consumer.session, b);
-	assert.equal(crossing!.file, DIALOG);
+	assert.deepEqual(crossing!.files, [DIALOG]);
 	const order = board.strips.filter((strip) => strip.bay === "clear").sort((x, y) => x.order! - y.order!);
 	assert.deepEqual(
 		order.map((strip) => strip.who.session),
@@ -56,10 +57,19 @@ it("holds the first edit of a session in a second work tree of the repository", 
 	assert.doesNotMatch(second!, /blocked/);
 	assert.match(dialog(scene, tree), /booking\.legs\.map/);
 	assert.doesNotMatch(dialog(scene), /booking\.legs\.map/, "the other work tree is untouched");
-	await scene.boardWhen((now) => now.crossings.some((row) => row.state.kind === "aligned"), "aligned");
+	assert.match(first!, /That change is in another work tree/);
+	const board = await scene.boardWhen(
+		(now) => now.strips.some((strip) => strip.claim.includes(DIALOG)) && !now.status.running,
+		"the edit in the second work tree",
+	);
+	assert.deepEqual(
+		[board.crossings[0]!.apart, board.crossings[0]!.landed, board.crossings[0]!.state.kind],
+		[true, false, "adopting"],
+		"the edit can not follow a contract that is not in its work tree",
+	);
 });
 
-it("tell: the held call sent again is no answer to the contract; another edit is", async () => {
+it("tell: the held call sent again settles the crossing, and the board says that the edit did not change", async () => {
 	scene = await Scene.start({ gate: "tell" });
 	await changeContract(scene);
 	const b = await scene.session("Refund dialog copy", [
@@ -77,10 +87,10 @@ it("tell: the held call sent again is no answer to the contract; another edit is
 		(now) => now.strips.some((strip) => strip.claim.includes(DIALOG)) && !now.status.running,
 		"the claim of the same edit",
 	);
-	assert.equal(same.crossings[0]!.state.kind, "adopting");
+	assert.deepEqual(same.crossings[0]!.state, { kind: "aligned", same: true });
 	await scene.send(b);
 	await scene.said(b, "Done.");
-	await scene.boardWhen((now) => now.crossings[0]?.state.kind === "aligned", "aligned");
+	await scene.boardWhen(({ crossings: [row] }) => row?.state.kind === "aligned" && !row.state.same, "another edit");
 });
 
 it("holds the first edit in a second work tree when git is slow: the root is read before the edit", async () => {
