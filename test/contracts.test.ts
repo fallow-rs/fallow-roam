@@ -51,7 +51,7 @@ function delta(store: Store, changes: readonly ContractChange[], at: number, roo
 
 function fails(store: Store, status: "failed" | "unsupported" | "no-fallow", root: string): Store {
 	const outcomes = {
-		failed: { kind: "failed", message: "x", output: "" },
+		failed: { kind: "failed", message: "x" },
 		unsupported: { kind: "unsupported", version: "3.59.1" },
 		"no-fallow": { kind: "no-fallow" },
 	} as const;

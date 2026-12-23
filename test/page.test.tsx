@@ -171,7 +171,7 @@ for (const [size, viewport] of [
 			const settled = within(page.screen.getByRole("region", { name: /^Settled/ }));
 			await page.user.click(settled.getByRole("button", { name: /quoteRefund changed by A, used by B/ }));
 			settled.getByText(/Fallow does not check the call\. Merge A \(Mira\) first, then B \(Jonas\)\./);
-			page.screen.getByText(/^None\. No session edits a file/);
+			page.screen.getByText(/^None\. All crossings are settled/);
 		});
 	});
 
@@ -329,18 +329,12 @@ describe("the states of the board", () => {
 		await page.screen.findByText("The sessions do not work in a git repository");
 	});
 
-	it("a failed run, with its output on request", async () => {
+	it("a failed run, with the command that shows why", async () => {
 		const { page } = await start(pane, {
-			board: boardWith({
-				strips,
-				run: { kind: "failed", message: "Fallow ended with code 2.", output: "error: bad ref" },
-			}),
+			board: boardWith({ strips, run: { kind: "failed", message: "Fallow ended with code 2." } }),
 		});
 		await page.screen.findByText("The last check failed");
-		const show = page.screen.getByRole("button", { name: "Show the output" });
-		assert.ok(page.screen.getByText("error: bad ref").closest("[hidden]") !== null);
-		await page.user.click(show);
-		assert.ok(page.screen.getByText("error: bad ref").closest("[hidden]") === null);
+		page.screen.getByText("fallow audit --brief");
 	});
 
 	it("the gate is off", async () => {
@@ -393,6 +387,7 @@ describe("a crossing's way to its end", () => {
 		});
 		await page.user.click(await page.screen.findByRole("button", { name: /changed by A, used by B/ }));
 		page.screen.getByText(/sent the same edit again/);
+		page.screen.getByText("Edit not changed");
 	});
 });
 

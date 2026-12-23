@@ -182,13 +182,7 @@ describe("claims and runs", () => {
 		let store = claimed(scene(), "sb", "apps/web/src/account/refund-dialog.tsx", 11);
 		store = delta(store, [CHANGE], 20);
 		store = claimed(store, "sa", CHANGE.file, 21);
-		store = ran(
-			store,
-			KEY,
-			{ kind: "status", status: { kind: "failed", message: "exit 2", output: "boom" } },
-			22,
-			23,
-		);
+		store = ran(store, KEY, { kind: "status", status: { kind: "failed", message: "exit 2" } }, 22, 23);
 		assert.equal(store.roots[KEY]?.changes.length, 1);
 		assert.equal(store.roots[KEY]?.dirtySince, 21);
 		assert.equal(Object.values(store.crossings)[0]?.stale, true);

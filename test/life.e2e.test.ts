@@ -90,7 +90,8 @@ it("a Fallow that fails for a moment: the board says so and checks again by itse
 	const a = await scene.session("Partial refunds", [CHANGE_CONTRACT, "Done."]);
 	await scene.send(a);
 	const failed = await scene.boardWhen((now) => now.status.run.kind === "failed", "the failed check");
-	assert.match(JSON.stringify(failed.status.run), /no memory/);
+	assert.match(JSON.stringify(failed.status.run), /exit code 2/);
+	assert.doesNotMatch(JSON.stringify(failed.status.run), /no memory/, "the output can name private files");
 	repair();
 	await scene.boardWhen((now) => now.strips.some((strip) => strip.changed.includes("quoteRefund")), "the next check");
 });

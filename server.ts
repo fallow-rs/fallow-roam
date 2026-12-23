@@ -493,10 +493,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 						const { base } = settings.value.value;
 						outcome = await analyse(via, key, root, base, ctx, (summary) => briefs.set(key, summary));
 					} catch (error) {
-						outcome = failed(
-							"The check stopped with an error.",
-							error instanceof Error ? error.message : String(error),
-						);
+						outcome = failed("The check stopped with an error.", ended() ? undefined : error);
 					}
 					// After the end this writes nothing: the root stays marked, and the next engine runs it.
 					await save((current) => ran(current, key, outcome, startedAt, Date.now()));
@@ -570,12 +567,12 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			keep: (summary: BriefSummary) => void,
 		): Promise<RunOutcome> {
 			const at = await machineOf(via, root.machine, ctx);
-			if (at === undefined) return failed(UNREACHABLE, "");
+			if (at === undefined) return failed(UNREACHABLE);
 			const sameBase = root.base === "" || base === "" || root.base === base;
 			const history = await historyOf(gitIn(at, root.root, ctx), base, sameBase ? root.from?.commit : undefined);
-			if (history.kind === "no-commit") return failed("The repository has no commit yet.", "");
+			if (history.kind === "no-commit") return failed("The repository has no commit yet.");
 			if (history.kind === "no-base")
-				return failed(`The repository has no branch "${history.base}". Choose another one in the settings.`, "");
+				return failed(`The repository has no branch "${history.base}". Choose another one in the settings.`);
 			if (history.kind === "failed") return failureOf(history.result);
 			commits.set(key, history.commits);
 			const known = sameBase ? store.value.value : { ...store.value.value, roots: {} };
@@ -610,7 +607,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				);
 				if (brief.kind !== "ok") return { ...failureOf(brief), packages };
 				const json = parsed(brief.stdout);
-				if (json === undefined) return { ...failed("Fallow gave output that is not JSON.", ""), packages };
+				if (json === undefined) return { ...failed("Fallow gave output that is not JSON."), packages };
 				projects.push({ folder, summary: readBriefSummary(json) });
 			}
 			const summary = joined(projects);
@@ -622,7 +619,7 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				const version = report.version === "unknown" ? (installed ?? "unknown") : report.version;
 				return { kind: "status", status: { kind: "unsupported", version }, packages };
 			}
-			if (report.kind === "invalid") return { ...failed(`Fallow's brief: ${report.reason}.`, ""), packages };
+			if (report.kind === "invalid") return { ...failed(`Fallow's brief: ${report.reason}.`), packages };
 			return {
 				kind: "delta",
 				version: report.version,
@@ -673,6 +670,10 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			};
 			const read = async (info: { name: string; present: boolean; private?: boolean }) => {
 				const hidden = info.present ? info.private === true : true;
+				const before = store.value.value.sessions[session];
+				// The packages of the board come from the claims of public sessions: they are found again.
+				if (hidden && before?.private === false && before.root !== null && before.root in store.value.value.roots)
+					askRun(before.root);
 				await save((current) => {
 					const row = current.sessions[session];
 					if (row === undefined || (row.name === info.name && row.private === hidden)) return current;
@@ -1189,8 +1190,10 @@ function parsed(text: string): unknown {
 	}
 }
 
-function failed(message: string, output: string): Extract<RunOutcome, { kind: "status" }> {
-	return { kind: "status", status: { kind: "failed", message, output } };
+/** A failed run. `why` goes to the log of the server only: it can name files, and the board is for everyone. */
+function failed(message: string, why?: unknown): Extract<RunOutcome, { kind: "status" }> {
+	if (why !== undefined && why !== "") console.error(`fallow.commons: ${message}`, why);
+	return { kind: "status", status: { kind: "failed", message } };
 }
 
 /** A command that did not end well, as a run's outcome. */
@@ -1201,9 +1204,9 @@ function failureOf(result: Exclude<RunResult, { kind: "ok" }>): Extract<RunOutco
 		case "failed":
 			return failed(`Fallow stopped with exit code ${result.exitCode}.`, readFailure(result.output));
 		case "timeout":
-			return failed(`Fallow took longer than ${Math.round(result.timeout / 1000)} s.`, "");
+			return failed(`Fallow took longer than ${Math.round(result.timeout / 1000)} s.`);
 		case "too-large":
-			return failed(`Fallow's output is larger than ${Math.round(result.limit / 1024 / 1024)} MiB.`, "");
+			return failed(`Fallow's output is larger than ${Math.round(result.limit / 1024 / 1024)} MiB.`);
 		case "error":
 			return failed("Fallow did not start.", result.message);
 	}

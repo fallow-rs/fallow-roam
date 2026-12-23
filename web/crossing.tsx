@@ -22,6 +22,9 @@ const TAGS = {
 	settled: "tagSettled",
 } as const;
 
+/** The label of a crossing. An edit that was sent again as it was is not "Followed". */
+const tagOf = (state: CrossingView["state"]) => (state.kind === "aligned" && state.same ? "tagSame" : TAGS[state.kind]);
+
 type CrossingProps = {
 	readonly crossing: CrossingView;
 	readonly held: CommonsHeld;
@@ -40,7 +43,7 @@ export function CrossingLine({ crossing, held, first }: CrossingProps & { readon
 				aria-controls={id}
 				aria-expanded={open}
 				// The breaks inside the name of the export would cut it into words.
-				aria-label={`${crossing.export} ${line}, ${t(TAGS[state.kind])}`.trim()}
+				aria-label={`${crossing.export} ${line}, ${t(tagOf(state))}`.trim()}
 				className={styles.crossingLine}
 				onClick={() => setOpen(!open)}
 				type="button"
@@ -56,8 +59,8 @@ export function CrossingLine({ crossing, held, first }: CrossingProps & { readon
 					)}
 					{line}
 				</span>
-				<span className={styles.tag} data-kind={state.kind}>
-					{t(TAGS[state.kind])}
+				<span className={styles.tag} data-kind={state.kind === "aligned" && state.same ? "same" : state.kind}>
+					{t(tagOf(state))}
 				</span>
 			</button>
 			<div className={styles.crossingDetail} hidden={!open} id={id}>

@@ -195,13 +195,6 @@ export function measuredFrom(store: Store, key: string, git: GitView, at: number
 	return older ? { from, tip } : fresh;
 }
 
-/** `status` without what a failed command wrote: that can name the files of a Private session in the same work tree. */
-export function withoutOutput<T extends RunStatus>(status: T): T {
-	if (status.kind !== "failed" || status.output === "") return status;
-	const message = `${status.message} Its output is not shown, because a Private session works in the same work tree.`;
-	return { ...status, message, output: "" };
-}
-
 /** What a run of a root found. */
 export type RunOutcome =
 	| {
@@ -236,10 +229,9 @@ export function ran(store: Store, key: string, outcome: RunOutcome, startedAt: n
 	// A claim during the run keeps the root dirty: the next run reads it.
 	const dirtySince = root.dirtySince !== null && root.dirtySince > startedAt ? root.dirtySince : null;
 	if (outcome.kind === "status") {
-		const veiled = Object.values(store.sessions).some((row) => row.private && row.root === key);
 		const next: Root = {
 			...root,
-			status: veiled ? withoutOutput(outcome.status) : outcome.status,
+			status: outcome.status,
 			packages: outcome.packages === undefined ? root.packages : [...outcome.packages],
 			runningSince: null,
 			ranAt: at,

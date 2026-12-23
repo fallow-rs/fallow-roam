@@ -23,7 +23,7 @@ import type {
 	Store,
 	Strip,
 } from "./schemas.ts";
-import { breaking, changesOf, newTo, repositoryKey, withoutOutput } from "./store.ts";
+import { breaking, changesOf, newTo, repositoryKey } from "./store.ts";
 
 /** The most packages the board shows as cells: those with the most claims and reach. */
 export const CELLS_MAX = 8;
@@ -201,18 +201,14 @@ export function boardOf(store: Store, settings: Settings): Board {
 
 /**
  * The roots that a session claimed files in: a root known only from a visit says nothing yet. `hidden`: those of
- * Private sessions only, which give no package and no output.
+ * Private sessions only, which give no package and no reason of a failed run.
  */
 function shownRoots(store: Store): { readonly shown: Root[]; readonly hidden: Root[] } {
 	const rows = Object.values(store.sessions);
 	const open = new Set(rows.filter((row) => !row.private).map((row) => row.root));
 	const veiled = new Set(rows.filter((row) => row.private && !open.has(row.root)).map((row) => row.root));
 	const roots = Object.entries(store.roots);
-	const shared = new Set(rows.filter((row) => row.private).map((row) => row.root));
-	const shown = roots.flatMap(([key, root]) => {
-		if (!open.has(key)) return [];
-		return [shared.has(key) ? { ...root, status: withoutOutput(root.status) } : root];
-	});
+	const shown = roots.flatMap(([key, root]) => (open.has(key) ? [root] : []));
 	const hidden = roots.flatMap(([key, root]) => (veiled.has(key) ? [root] : []));
 	// One edit outside a repository says nothing about the sessions that work in one.
 	const outside = roots.flatMap(([, root]) => (root.status.kind === "not-repository" ? [root] : []));
@@ -304,10 +300,9 @@ function statusOf(shown: readonly Root[], hidden: readonly Root[]): Board["statu
 	const ranAts = roots.flatMap((root) => (root.ranAt === null ? [] : [root.ranAt]));
 	const dirty = roots.flatMap((root) => (root.dirtySince === null ? [] : [root.dirtySince]));
 	return {
-		// The output of a failed run can hold paths.
 		run:
 			worst.status.kind === "failed" && !shown.includes(worst)
-				? { kind: "failed", message: "Fallow failed in the work tree of a Private session.", output: "" }
+				? { kind: "failed", message: "Fallow failed in the work tree of a Private session." }
 				: worst.status,
 		ranAt: ranAts.length === 0 ? null : Math.min(...ranAts),
 		running: roots.some((root) => root.runningSince !== null),

@@ -134,7 +134,7 @@ describe("chipOf", () => {
 		for (const run of [
 			{ kind: "no-fallow" },
 			{ kind: "unsupported", version: "3.59.1" },
-			{ kind: "failed", message: "", output: "" },
+			{ kind: "failed", message: "" },
 		] as const)
 			assert.deepEqual(chipOf(boardWith({ run }), "session-a"), { kind: "problem" });
 	});

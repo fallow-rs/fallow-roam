@@ -7,7 +7,7 @@ import { boardOf, indexOf } from "../model/board.ts";
 import { decide } from "../model/gate.ts";
 import { rootKey } from "../model/paths.ts";
 import { type Board, DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
-import { claim, claimsOf, crossingEvent, forget, ran, started } from "../model/store.ts";
+import { claim, claimsOf, crossingEvent, ran, started } from "../model/store.ts";
 import { questionInput } from "../server.ts";
 
 const SETTINGS = { ...DEFAULT_SETTINGS, privateSessions: true };
@@ -195,28 +195,6 @@ describe("the index of another session's worker", () => {
 		const store = claimed(claimed(EMPTY_STORE, "sa", CHANGE.file, 1), "sb", SECRET, 2, { private: true, root: tree });
 		assert.doesNotMatch(read(store, "sa"), /SECRET/);
 		assert.match(read(store, "sb"), /SECRET-tree/, "its own worker has it");
-	});
-});
-
-describe("a failed run in a work tree with a Private session", () => {
-	const key = rootKey("m1", ROOT);
-	const status = { kind: "failed", message: "Fallow stopped.", output: `Parse error in ${SECRET}` } as const;
-	const both = claimed(claimed(EMPTY_STORE, "sa", "README.md", 1), "sb", SECRET, 2, { private: true });
-
-	it("gives no output, also not after the Private session is gone", () => {
-		const store = ran(started(both, key, 3), key, { kind: "status", status }, 3, 4);
-		for (const one of [store, forget(store, "sb")]) {
-			const { run } = boardOf(one, SETTINGS).status;
-			assert.doesNotMatch(JSON.stringify(run), /SECRET/);
-			assert.match(run.kind === "failed" ? run.message : "", /Fallow stopped\. Its output is not shown/);
-		}
-	});
-
-	it("gives no output when a session becomes Private after the run", () => {
-		const open = claimed(claimed(EMPTY_STORE, "sa", "README.md", 1), "sb", SECRET, 2);
-		const store = ran(started(open, key, 3), key, { kind: "status", status }, 3, 4);
-		assert.match(JSON.stringify(boardOf(store, SETTINGS).status), /SECRET/, "of public sessions it is shown");
-		assert.doesNotMatch(JSON.stringify(boardOf(hide(store, "sb"), SETTINGS).status), /SECRET/);
 	});
 });
 

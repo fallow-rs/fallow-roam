@@ -70,7 +70,8 @@ export const RunStatus = union([
 	obj({ kind: lit("no-fallow") }),
 	obj({ kind: lit("unsupported"), version: str() }),
 	obj({ kind: lit("not-repository") }),
-	obj({ kind: lit("failed"), message: str(), output: str() }),
+	/** `message` has no text of the command: that can name the files of a Private session. */
+	obj({ kind: lit("failed"), message: str() }),
 ]);
 export type RunStatus = Static<typeof RunStatus>;
 

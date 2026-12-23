@@ -15,6 +15,9 @@ import { StripRow } from "./strip.tsx";
 import { type CommonsHeld, useCommons } from "./use-commons.ts";
 import { useMoves } from "./use-moves.ts";
 
+/** What shows a person why a check failed. */
+const AUDIT = "fallow audit --brief";
+
 /** How a person gets a Fallow that gives contract changes. */
 const INSTALL = "npm install --global fallow";
 
@@ -121,7 +124,13 @@ function BoardView({ held, session }: { readonly held: CommonsHeld; readonly ses
 			) : (
 				<>
 					<Bay
-						empty={t(known ? "bayCrossingEmpty" : "bayCrossingUnchecked")}
+						empty={t(
+							!known
+								? "bayCrossingUnchecked"
+								: board.crossings.length > 0
+									? "bayCrossingDone"
+									: "bayCrossingEmpty",
+						)}
 						note={known || bays.open > 0 ? t("bayCrossingCount", bays.open) : ""}
 						title={t("bayCrossing")}
 						tone={bays.open > 0 ? "warn" : undefined}
@@ -248,8 +257,8 @@ function Problem({ status }: { readonly status: BoardStatus }) {
 		case "failed":
 			return (
 				<ProblemNotice
+					command={AUDIT}
 					line={`${run.message} ${t("failedLine")}`}
-					output={run.output}
 					semantic="negative"
 					title={t("failed")}
 				/>
@@ -262,14 +271,12 @@ function ProblemNotice({
 	line,
 	semantic,
 	command,
-	output = "",
 }: {
 	readonly title: string;
 	readonly line: string;
 	readonly semantic: "information" | "warning" | "negative";
 	/** What a person runs to solve it. */
 	readonly command?: string;
-	readonly output?: string;
 }) {
 	const { t } = useMessages(messages);
 	return (
@@ -284,14 +291,6 @@ function ProblemNotice({
 					<code className={styles.name}>{command}</code>
 					<CopyButton aria-label={t("copyCommand")} copiedLabel={t("copied")} density="compact" value={command} />
 				</div>
-			)}
-			{output === "" ? null : (
-				<Reveal hide={t("hideOutput")} show={t("showOutput")}>
-					{/* biome-ignore lint/a11y/noNoninteractiveTabindex: a box that scrolls must take the focus. */}
-					<pre className={styles.code} tabIndex={0}>
-						{output}
-					</pre>
-				</Reveal>
 			)}
 		</div>
 	);

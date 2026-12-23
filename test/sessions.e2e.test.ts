@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, it } from "node:test";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
+import type { Board } from "../model/schemas.ts";
 import {
 	CHANGE_CONTRACT,
 	changeContract,
@@ -125,6 +126,15 @@ it("the packages of the board do not tell the folder where a Private session wor
 	assert.equal(board.strips.length, 2);
 	assert.ok(board.packages.includes("frontend/apps/web"));
 	assert.doesNotMatch(JSON.stringify(board), /secret-tools/);
+	// A public session works there, and then becomes Private.
+	const script = [callAnswer("write", { path: "../secret-tools/y.ts", content: "export {};\n" }), "Done."];
+	const open = await scene.session("Open work", script);
+	await scene.send(open);
+	await scene.said(open, "Done.");
+	const has = (now: Board) => now.packages.some((one) => one.startsWith("secret-tools"));
+	await scene.boardWhen(has, "the package of a public session");
+	await scene.makePrivate(open);
+	await scene.boardWhen((now) => !has(now), "the packages without it");
 });
 
 it("a session made Private leaves the board at once, and an archived one too", async () => {
