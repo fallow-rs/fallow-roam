@@ -95,8 +95,9 @@ export function boardOf(store: Store, settings: Settings): Board {
 			if (pkg !== undefined) weights.set(pkg, (weights.get(pkg) ?? 0) + CROSSING_WEIGHT);
 		}
 	}
+	// Only packages that the work of a public session touches: another one would tell where a Private session works.
 	const packages = allPackages
-		.slice()
+		.filter((one) => (weights.get(one) ?? 0) > 0)
 		.sort((a, b) => (weights.get(b) ?? 0) - (weights.get(a) ?? 0) || a.localeCompare(b))
 		.slice(0, CELLS_MAX)
 		.sort();

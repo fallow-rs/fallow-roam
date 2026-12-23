@@ -106,7 +106,7 @@ it("the rules tool answers for files of several projects of the repository", asy
 	assert.ok(text!.includes(`"frontend/${DIALOG}"`), text);
 });
 
-it("the packages of the board do not tell the folder where a Private session works", async () => {
+it("the board does not tell the folder where a Private session works", async () => {
 	const prepare = (folder: string) => {
 		mkdirSync(join(folder, "secret-tools"));
 		writeFileSync(join(folder, "secret-tools", "package.json"), "{}\n");
@@ -131,10 +131,10 @@ it("the packages of the board do not tell the folder where a Private session wor
 	const open = await scene.session("Open work", script);
 	await scene.send(open);
 	await scene.said(open, "Done.");
-	const has = (now: Board) => now.packages.some((one) => one.startsWith("secret-tools"));
-	await scene.boardWhen(has, "the package of a public session");
+	const has = (now: Board) => JSON.stringify(now).includes("secret-tools");
+	await scene.boardWhen(has, "the file of a public session");
 	await scene.makePrivate(open);
-	await scene.boardWhen((now) => !has(now), "the packages without it");
+	await scene.boardWhen((now) => !has(now), "the board without it");
 });
 
 it("a session made Private leaves the board at once, and an archived one too", async () => {

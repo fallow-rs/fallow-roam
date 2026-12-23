@@ -7,7 +7,7 @@ import { boardOf, indexOf } from "../model/board.ts";
 import { decide } from "../model/gate.ts";
 import { rootKey } from "../model/paths.ts";
 import { type Board, DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
-import { claim, claimsOf, crossingEvent, ran, started } from "../model/store.ts";
+import { claim, crossingEvent, ran, started } from "../model/store.ts";
 import { questionInput } from "../server.ts";
 
 const SETTINGS = { ...DEFAULT_SETTINGS, privateSessions: true };
@@ -199,12 +199,11 @@ describe("the index of another session's worker", () => {
 });
 
 describe("the packages of the board", () => {
-	it("come from the claims of public sessions only", () => {
-		const store = claimed(claimed(EMPTY_STORE, "sa", CHANGE.file, 1), "sb", SECRET, 2, { private: true });
-		const key = rootKey("m1", ROOT);
-		assert.deepEqual(claimsOf(store, key, "public"), [CHANGE.file]);
-		assert.deepEqual(claimsOf(store, key, "all"), [CHANGE.file, SECRET]);
-		assert.deepEqual(claimsOf(store, rootKey("m1", "/other"), "all"), []);
+	it("are the ones that a public session touches, from the moment that a session is Private", () => {
+		const both = claimed(claimed(EMPTY_STORE, "sa", CHANGE.file, 1), "sb", "web/x.ts", 2);
+		const store = delta(both, [{ ...CHANGE, consumers: ["api/r.ts"] }]);
+		assert.deepEqual(boardOf(store, SETTINGS).packages, ["api", "p", "web"]);
+		assert.deepEqual(boardOf(hide(store, "sb"), SETTINGS).packages, ["api", "p"]);
 	});
 });
 

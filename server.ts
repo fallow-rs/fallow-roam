@@ -88,7 +88,6 @@ import {
 	ACTIVE_MS,
 	changesOf,
 	claim,
-	claimsOf,
 	crossingEvent,
 	ensureCrossing,
 	forget,
@@ -578,14 +577,13 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			const known = sameBase ? store.value.value : { ...store.value.value, roots: {} };
 			const measured = measuredFrom(known, key, history.git, Date.now());
 			const cwdOf = (folder: string) => (folder === "" ? root.root : `${root.root}/${folder}`);
-			// The board shows the packages to everyone: the place of a Private session must not be one of them.
-			const [folders, open] = await Promise.all(
-				(["all", "public"] as const).map((whose) =>
-					projectsOf(gitIn(at, root.root, ctx), claimsOf(store.value.value, key, whose)),
-				) as [Promise<readonly string[]>, Promise<readonly string[]>],
+			const claimed = Object.values(store.value.value.sessions).flatMap((row) =>
+				row.root === key ? Object.keys(row.files) : [],
 			);
+			const folders = await projectsOf(gitIn(at, root.root, ctx), claimed);
 			const packages: string[] = [];
-			for (const folder of open) {
+			const projects: { folder: string; summary: BriefSummary }[] = [];
+			for (const folder of folders) {
 				const workspaces = await run(
 					at.env,
 					COMMANDS.workspaces(),
@@ -596,9 +594,6 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 				packages.push(
 					...(inside.length === 0 && folder !== "" ? [folder] : inside.map((one) => inRoot(folder, one))),
 				);
-			}
-			const projects: { folder: string; summary: BriefSummary }[] = [];
-			for (const folder of folders) {
 				const brief = await run(
 					at.env,
 					COMMANDS.brief(measured.from?.commit ?? history.git.fork),
@@ -670,10 +665,6 @@ function serveEngine(host: FacetHost<PiRoamPrincipal>): void {
 			};
 			const read = async (info: { name: string; present: boolean; private?: boolean }) => {
 				const hidden = info.present ? info.private === true : true;
-				const before = store.value.value.sessions[session];
-				// The packages of the board come from the claims of public sessions: they are found again.
-				if (hidden && before?.private === false && before.root !== null && before.root in store.value.value.roots)
-					askRun(before.root);
 				await save((current) => {
 					const row = current.sessions[session];
 					if (row === undefined || (row.name === info.name && row.private === hidden)) return current;

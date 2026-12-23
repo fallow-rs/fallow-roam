@@ -385,13 +385,6 @@ function makerOf(
 	return (editors.length > 1 ? maker?.(change, editors) : undefined) ?? editors[0] ?? null;
 }
 
-/** The files that the sessions in the work tree `root` claimed: of all of them, or of the public ones only. */
-export function claimsOf(store: Store, root: string, whose: "all" | "public"): readonly string[] {
-	return Object.values(store.sessions).flatMap((row) =>
-		row.root === root && (whose === "all" || !row.private) ? Object.keys(row.files) : [],
-	);
-}
-
 /** The changes that a session made. */
 export function changesOf(store: Store, session: string): readonly Change[] {
 	const row = store.sessions[session];
