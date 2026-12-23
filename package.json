@@ -12,6 +12,21 @@
 		"./contract": "./contract.ts",
 		"./contract.web": "./contract.web.ts"
 	},
+	"files": [
+		"CHANGELOG.md",
+		"contract.ts",
+		"contract.web.ts",
+		"fallow",
+		"gating.ts",
+		"messages.ts",
+		"model",
+		"plugin.json",
+		"plugin.ts",
+		"server.ts",
+		"web",
+		"web.tsx",
+		"worker.ts"
+	],
 	"engines": {
 		"node": ">=26.15.1"
 	},

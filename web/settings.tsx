@@ -18,20 +18,25 @@ import type { BoardKind } from "../contract.ts";
 import { messages } from "../messages.ts";
 import { type GateMode, TOOL_NAMES } from "../model/schemas.ts";
 
-export const SETTINGS_READ = ["settings"] as const;
+export const SETTINGS_READ = ["settings", "board"] as const;
 
 const GATE_LINES = { tell: "gateTellLine", ask: "gateAskLine", off: "gateOffLine" } as const;
-const TOOLS = { reach: "toolReach", crossings: "toolCrossings", rules: "toolRules", brief: "toolBrief" } as const;
+const TOOLS = {
+	reach: ["toolReach", "toolReachLine"],
+	crossings: ["toolCrossings", "toolCrossingsLine"],
+	rules: ["toolRules", "toolRulesLine"],
+	brief: ["toolBrief", "toolBriefLine"],
+} as const;
 
 export function CommonsSettings({ held, readOnly }: ThingSettingsProps<typeof BoardKind, typeof SETTINGS_READ>) {
 	const { t } = useMessages(messages);
-	const { settings } = held.data;
+	const { settings, board } = held.data;
 	const can = readOnly ? undefined : held.can.configure;
 	const action = useAction(held);
 	const [draft, setDraft] = useState<string>();
 	const saveBase = async () => {
 		const base = draft?.trim();
-		if (can === undefined || base === undefined || base === "") return;
+		if (can === undefined || base === undefined || base === settings.base) return;
 		const result = await action.run((ctx) => can.setBase({ base }, ctx));
 		if (result.kind === "done") setDraft(undefined);
 	};
@@ -59,7 +64,7 @@ export function CommonsSettings({ held, readOnly }: ThingSettingsProps<typeof Bo
 					data={{ "data-commons-base": "" }}
 					description={t("baseLine")}
 					end={
-						can === undefined || draft === undefined || draft.trim() === "" || draft === settings.base ? null : (
+						can === undefined || draft === undefined || draft.trim() === settings.base ? null : (
 							<Button density="compact" hierarchy="secondary" onClick={saveBase} pending={action.pending}>
 								{t("save")}
 							</Button>
@@ -70,6 +75,7 @@ export function CommonsSettings({ held, readOnly }: ThingSettingsProps<typeof Bo
 						if (can !== undefined) setDraft(value);
 					}}
 					onSubmit={saveBase}
+					placeholder={board.base === "" ? t("baseDefault") : board.base}
 					value={draft ?? settings.base}
 				/>
 				<SwitchRow
@@ -87,7 +93,8 @@ export function CommonsSettings({ held, readOnly }: ThingSettingsProps<typeof Bo
 					<SwitchRow
 						checked={settings.tools[tool]}
 						key={tool}
-						label={t(TOOLS[tool])}
+						description={t(TOOLS[tool][1])}
+						label={t(TOOLS[tool][0])}
 						onChange={
 							can === undefined ? undefined : (on) => void action.run((ctx) => can.switchTool({ tool, on }, ctx))
 						}

@@ -109,7 +109,7 @@ try {
 	for (let i = 0; i < CHANGES; i++) {
 		// A new comment, so that Fallow can not take the answer of the run before.
 		appendFileSync(join(scene.folder, REFUND), `// ${i}\n`);
-		const [program, ...args] = COMMANDS.brief(DEFAULT_SETTINGS.base);
+		const [program, ...args] = COMMANDS.brief("fallow", DEFAULT_SETTINGS.base);
 		const started = performance.now();
 		// The brief ends with another code than 0 when it has a finding.
 		spawnSync(program!, args, { cwd: scene.folder, maxBuffer: 64 * 1024 * 1024 });

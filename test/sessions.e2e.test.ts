@@ -61,7 +61,7 @@ it("a Private change holds the edit of another session and tells it nothing of t
 	]);
 	await scene.send(b);
 	const [held, crossings, passed] = toolResults(await scene.said(b, "Done."));
-	assert.match(held!, /blocked: Fallow Commons: a private session changed the contract/);
+	assert.match(held!, /A private session changed the contract/);
 	assert.match(crossings!, /their change reaches your file/);
 	for (const text of [held!, crossings!]) assert.doesNotMatch(text, /quoteRefund|refund\.ts|Secret work/);
 	assert.doesNotMatch(passed!, /blocked/, "told one time");

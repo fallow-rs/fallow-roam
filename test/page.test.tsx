@@ -16,7 +16,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { type AskInput, BoardKind, type Choice, type CrossingInput, type Reply } from "../contract.ts";
 import { type Board, DEFAULT_SETTINGS, type Settings, type ToolName } from "../model/schemas.ts";
 import { CommonsPaneView } from "../web/board.tsx";
-import { AskCard, CrossingCard } from "../web/cards.tsx";
+import { AskCard, AskTitle, CrossingCard, CrossingTitle } from "../web/cards.tsx";
 import { HeaderChip } from "../web/chip.tsx";
 import { CommonsSettings, SETTINGS_READ } from "../web/settings.tsx";
 import commonsWeb from "../web.tsx";
@@ -84,8 +84,10 @@ async function start(
 					switchTool: call("switchTool", ({ tool, on }: { tool: ToolName; on: boolean }) => ({
 						tools: { ...kept.value.tools, [tool]: on },
 					})),
+					settle: call("settle"),
 					index: agentsOnly,
 					visit: agentsOnly,
+					look: agentsOnly,
 					report: agentsOnly,
 					cross: agentsOnly,
 					rules: agentsOnly,
@@ -105,7 +107,7 @@ async function start(
 
 const pane = <CommonsPaneView conversation={"main" as never} route={undefined as never} session={session} />;
 
-const HELD = { kind: "held" } as const;
+const HELD = { kind: "held", file: DIALOG, request: "r1" } as const;
 
 const crossed = boardWith({
 	strips: [
@@ -138,40 +140,47 @@ for (const [size, viewport] of [
 
 		it("shows a held crossing between its two strips, with both sides and the state", async () => {
 			const { page } = await start(pane, { board: crossed, options });
-			const bay = within(await page.screen.findByRole("region", { name: /^Crossing/ }));
+			const bay = within(await page.screen.findByRole("region", { name: /^Crossings/ }));
 			bay.getByText("Refund partial sailings");
 			bay.getByText("Cancel flow on mobile web");
-			bay.getByText("Edit held: refund-dialog.tsx");
-			bay.getByText("function quoteRefund(booking: Booking, legs: LegId[]): Quote");
-			bay.getByText("The edit waits for a person in the session.");
+			bay.getByText("Edit on hold: refund-dialog.tsx");
+			bay.getByText(codeIs("function quoteRefund(booking: Booking, legs: LegId[]): Quote"));
+			bay.getByText("The edit is on hold until a person answers.");
+			bay.getByText("Needs an answer");
 			bay.getByText(/and 2 more/);
-			bay.getByRole("img", { name: "Claim in apps/web. Reach in packages/payments. Crossing in apps/web" });
+			bay.getByText("web → payments");
+			bay.getAllByText("1 file changed");
+			bay.getByText("1 file affected");
 			const working = within(page.screen.getByRole("region", { name: /^Working/ }));
 			working.getByText("Move fares to date-fns");
 		});
 
-		it("moves both sessions to Clear to land, in order, when the crossing is aligned", async () => {
+		it("moves both sessions to Ready to merge, in order, when the crossing is aligned", async () => {
 			const { page, board } = await start(pane, { board: crossed, options });
-			await page.screen.findByText("Edit held: refund-dialog.tsx");
+			await page.screen.findByText("Edit on hold: refund-dialog.tsx");
 			board.set(
 				boardWith({
-					strips: [strip("A", { bay: "clear", order: 1 }), strip("B", { bay: "clear", order: 2 })],
-					crossings: [crossing("A", "B", { kind: "aligned" })],
+					strips: [strip("A", { bay: "clear", order: 1 }), strip("B", { bay: "clear", order: 2, after: ["A"] })],
+					crossings: [crossing("A", "B", { kind: "aligned", same: false })],
 				}),
 			);
-			await page.screen.findByText("Lands 1st");
-			const clear = within(page.screen.getByRole("region", { name: /^Clear to land/ }));
-			const text = clear.getByText("Lands 1st").compareDocumentPosition(clear.getByText("Lands 2nd"));
-			assert.equal(text, 4, "the first to land stands first");
-			clear.getByText(
-				"B (Jonas) changed the file after it got the new contract. Fallow does not check the call. Land A (Mira) first, then B (Jonas).",
-			);
-			page.screen.getByText("No session edits a file in the reach of another change.");
+			await page.screen.findByText("Merge first");
+			const clear = within(page.screen.getByRole("region", { name: /^Ready to merge/ }));
+			const order = clear.getByText("Merge first").compareDocumentPosition(clear.getByText("Merge after A"));
+			assert.equal(order, 4, "the first to merge stands first");
+			const settled = within(page.screen.getByRole("region", { name: /^Settled/ }));
+			await page.user.click(settled.getByRole("button", { name: /quoteRefund changed by A, used by B/ }));
+			settled.getByText(/Fallow does not check the call\. Merge A \(Mira\) first, then B \(Jonas\)\./);
+			page.screen.getByText(/^None\. No session edits a file/);
 		});
 	});
 
+/** The line of code `text`, also when a part of it is marked. */
+const codeIs = (text: string) => (_: string, element: Element | null) =>
+	(element?.tagName === "INS" || element?.tagName === "DEL") && element.textContent === text;
+
 describe("the board", () => {
-	it("opens a strip with the keyboard and shows its claim and reach", async () => {
+	it("opens a strip with the keyboard and shows its files and packages", async () => {
 		const { page } = await start(pane, { board: crossed });
 		const head = await page.screen.findByRole("button", { name: /Cancel flow on mobile web/ });
 		assert.equal(head.getAttribute("aria-expanded"), "false");
@@ -179,14 +188,14 @@ describe("the board", () => {
 		await page.user.keyboard("{Enter}");
 		assert.equal(head.getAttribute("aria-expanded"), "true");
 		const detail = page.screen.getByText(
-			(_, element) => element?.tagName === "LI" && element.textContent === "apps/web/src/cancel/route.tsx",
+			(_, element) => element?.tagName === "LI" && element.textContent === "route.tsx apps/web/src/cancel",
 		);
 		assert.ok(detail.closest("[hidden]") === null, "shown");
 	});
 
 	it("closes and opens a crossing", async () => {
 		const { page } = await start(pane, { board: crossed });
-		const line = await page.screen.findByRole("button", { name: /A changed the contract, B edits a consumer/ });
+		const line = await page.screen.findByRole("button", { name: /quoteRefund changed by A, used by B/ });
 		assert.equal(line.getAttribute("aria-expanded"), "true");
 		await page.user.click(line);
 		assert.equal(line.getAttribute("aria-expanded"), "false");
@@ -210,10 +219,10 @@ describe("the board", () => {
 				],
 			}),
 		});
-		await page.screen.findByText("A private session");
-		page.screen.getByText("A crossing of A and B");
-		page.screen.getByText("This contract is of a Private session.");
-		await page.user.click(page.screen.getByRole("button", { name: /A private session/ }));
+		await page.screen.findByText("Private session");
+		page.screen.getByText("Crossing of A and B");
+		page.screen.getByText("The code of a Private session is not shown.");
+		await page.user.click(page.screen.getByRole("button", { name: /Private session/ }));
 		page.screen.getByText("The paths of a Private session are not shown.");
 	});
 
@@ -225,7 +234,7 @@ describe("the board", () => {
 				crossings: [
 					crossing("A", "B", HELD, {
 						consumer: hidden,
-						file: null,
+						files: [],
 						export: "",
 						changedFile: null,
 						line: null,
@@ -237,10 +246,10 @@ describe("the board", () => {
 				],
 			}),
 		});
-		await page.screen.findByText("A crossing of A and B");
-		page.screen.getByText("Not shown: the other session is Private.");
+		await page.screen.findByText("Crossing of A and B");
+		page.screen.getByText("The code is not shown, because the other session is Private.");
 		page.screen.getByText("A file of a Private session");
-		page.screen.getByRole("img", { name: "The paths of a Private session are not shown." });
+		assert.ok(page.screen.queryByText("apps/web") === null);
 	});
 
 	it("says that a removed export is gone", async () => {
@@ -261,7 +270,7 @@ describe("the board", () => {
 				unclearCount: 3,
 			}),
 		});
-		const head = await page.screen.findByRole("button", { name: /Fallow cannot tell for 3 exports/ });
+		const head = await page.screen.findByRole("button", { name: /Not sure about 3 exports/ });
 		assert.equal(head.getAttribute("aria-expanded"), "false");
 		await page.user.click(head);
 		page.screen.getByText("RefundDialog");
@@ -280,28 +289,32 @@ describe("the states of the board", () => {
 
 	it("empty: no session changed a file", async () => {
 		const { page } = await start(pane);
-		await page.screen.findByText("No session has changed a file yet");
+		await page.screen.findByText("No edits yet");
 	});
 
 	it("loading: a placeholder with a name, and then the board", async () => {
 		const { page } = await start(pane, { board: crossed });
-		await page.screen.findByRole("status", { name: "Loading the board" });
-		await page.screen.findByText("Edit held: refund-dialog.tsx");
+		await page.screen.findByText("Loading the board");
+		await page.screen.findByText("Edit on hold: refund-dialog.tsx");
 	});
 
 	it("fresh, stale and running", async () => {
 		const { page, board } = await start(pane, { board: boardWith({ strips }) });
-		await page.screen.findByText(/^Read at/);
+		await page.screen.findByText(/^Checked \d\d:\d\d$/);
 		board.set(boardWith({ strips, status: { dirtySince: 1 } }));
-		await page.screen.findByText(/^Older than the last edit/);
+		await page.screen.findByText(/^Changed since/);
 		board.set(boardWith({ strips, status: { running: true } }));
-		await page.screen.findByText("Fallow reads the changes");
+		await page.screen.findByText("Checking…");
 	});
 
 	it("no Fallow", async () => {
 		const { page } = await start(pane, { board: boardWith({ strips, run: { kind: "no-fallow" } }) });
-		await page.screen.findByText("Fallow is not installed on the machine");
+		await page.screen.findByText("Fallow is not installed on this machine");
 		page.screen.getByText("Refund partial sailings");
+		page.screen.getByText("npm install --global fallow");
+		page.screen.getByText("1 session, crossings not checked");
+		page.screen.getByText("Not checked. Fallow must work first.");
+		assert.ok(page.screen.queryByText(/open crossings|0 open/) === null, "no claim that nobody checked");
 	});
 
 	it("a Fallow that is too old", async () => {
@@ -323,11 +336,11 @@ describe("the states of the board", () => {
 				run: { kind: "failed", message: "Fallow ended with code 2.", output: "error: bad ref" },
 			}),
 		});
-		await page.screen.findByText("Fallow could not read the changes");
+		await page.screen.findByText("The last check failed");
 		const show = page.screen.getByRole("button", { name: "Show the output" });
-		assert.ok(page.screen.getByText("error: bad ref").hidden);
+		assert.ok(page.screen.getByText("error: bad ref").closest("[hidden]") !== null);
 		await page.user.click(show);
-		assert.ok(!page.screen.getByText("error: bad ref").hidden);
+		assert.ok(page.screen.getByText("error: bad ref").closest("[hidden]") === null);
 	});
 
 	it("the gate is off", async () => {
@@ -338,26 +351,66 @@ describe("the states of the board", () => {
 	it("only a person who can configure can run Fallow again", async () => {
 		const { page, calls } = await start(pane, { board: boardWith({ strips }), ticks: ["read"] });
 		await page.screen.findByText("Refund partial sailings");
-		assert.ok(page.screen.queryByRole("button", { name: "Run again" }) === null);
+		assert.ok(page.screen.queryByRole("button", { name: "Check again" }) === null);
 		page.behavior.setTicks(commons, ["read", "configure"]);
-		await page.user.click(await page.screen.findByRole("button", { name: "Run again" }));
+		await page.user.click(await page.screen.findByRole("button", { name: "Check again" }));
 		await waitFor(() => assert.deepEqual(calls, [["refresh", {}]]));
+	});
+});
+
+describe("a crossing's way to its end", () => {
+	const board = (state: Parameters<typeof crossing>[2]) =>
+		boardWith({
+			strips: [strip("A", { bay: "crossing" }), strip("B", { bay: "crossing" })],
+			crossings: [crossing("A", "B", state)],
+		});
+
+	it("a person of the project marks an open one as settled, a reader can not", async () => {
+		const { page, calls } = await start(pane, { board: board({ kind: "proceeded" }), ticks: ["read"] });
+		await page.screen.findByText(/Fix the code before you merge both/);
+		assert.ok(page.screen.queryByRole("button", { name: "Mark as settled" }) === null);
+		page.behavior.setTicks(commons, ["read", "decide"]);
+		await page.user.click(await page.screen.findByRole("button", { name: "Mark as settled" }));
+		await waitFor(() => assert.deepEqual(calls, [["settle", { id: "A-B" }]]));
+	});
+
+	it("one that waits for an answer gives no other way", async () => {
+		const { page } = await start(pane, { board: board(HELD), ticks: ["read", "decide"] });
+		await page.screen.findByText("The edit is on hold until a person answers.");
+		assert.ok(page.screen.queryByRole("button", { name: "Mark as settled" }) === null);
+	});
+
+	it("says what the gate does with an open one", async () => {
+		const { page, board: shown } = await start(pane, { board: board({ kind: "open" }) });
+		await page.screen.findByText("Fallow Commons asks a person before the next edit.");
+		shown.set({ ...board({ kind: "open" }), gate: "off" });
+		await page.screen.findByText("The gate is off, so nobody is told.");
+	});
+
+	it("says that the same edit came again", async () => {
+		const { page } = await start(pane, {
+			board: boardWith({ strips: [strip("A")], crossings: [crossing("A", "B", { kind: "aligned", same: true })] }),
+		});
+		await page.user.click(await page.screen.findByRole("button", { name: /changed by A, used by B/ }));
+		page.screen.getByText(/sent the same edit again/);
 	});
 });
 
 describe("the chip", () => {
 	const chip = <HeaderChip conversation={"main" as never} session={session} />;
 
-	it("counts the crossings of its session, then says when it lands", async () => {
+	it("says that an edit needs an answer, counts the crossings, then says when to merge", async () => {
 		const { page, board } = await start(chip, { board: crossed });
+		await page.screen.findByText("Needs an answer");
+		board.set({ ...crossed, crossings: [crossing("A", "B")] });
 		await page.screen.findByText("1 crossing");
-		board.set(boardWith({ strips: [strip("B", { bay: "clear", order: 2 })] }));
-		await page.screen.findByText("Aligned, lands 2nd");
+		board.set(boardWith({ strips: [strip("B", { bay: "clear", order: 2, after: ["A"] })] }));
+		await page.screen.findByText("Merge after A");
 	});
 
-	it("says that it needs Fallow, and never clear, when Fallow gives no contract changes", async () => {
+	it("never says that there are no crossings when Fallow gives no contract changes", async () => {
 		const { page } = await start(chip, { board: boardWith({ run: { kind: "no-fallow" } }) });
-		await page.screen.findByText("Needs Fallow");
+		await page.screen.findByText("Not checked");
 	});
 });
 
@@ -395,7 +448,11 @@ describe("the crossing card", () => {
 		line: 7,
 		before: "function quoteRefund(booking: Booking): Quote",
 		after: "function quoteRefund(booking: Booking, legs: LegId[]): Quote",
+		also: [],
 		others: 3,
+		apart: false,
+		landed: false,
+		undone: false,
 		call: { tool: "edit", file: DIALOG, excerpt: "- quoteRefund(booking)\n+ quoteRefund(booking, legs)" },
 		askable: true,
 	};
@@ -406,17 +463,42 @@ describe("the crossing card", () => {
 		const { page } = await start(
 			<CrossingCard {...form(input, { answer: async ({ choice }) => void answers.push(choice) })} />,
 		);
-		await page.screen.findByText("Their contract");
-		page.screen.getByText("quoteRefund(booking, legs)");
-		assert.deepEqual(buttons(page), ["Adopt their contract", "Ask Mira", "Proceed on the old contract"]);
+		await page.screen.findByText(codeIs(input.after!));
+		assert.deepEqual(buttons(page), ["Use the new signature", "Ask Mira", "Keep the old signature", "Show the edit"]);
 		for (const one of page.screen.getAllByRole("button")) fireEvent.click(one);
+		await waitFor(() =>
+			assert.ok(page.screen.getByText(codeIs("quoteRefund(booking, legs)")).closest("[hidden]") === null),
+		);
 		assert.deepEqual(answers, ["adopt", "ask", "proceed"]);
 	});
 
 	it("offers no question when nobody can answer it", async () => {
 		const { page } = await start(<CrossingCard {...form({ ...input, askable: false })} />);
-		await page.screen.findByText("Their contract");
-		assert.deepEqual(buttons(page), ["Adopt their contract", "Proceed on the old contract"]);
+		await page.screen.findByText(codeIs(input.after!));
+		assert.deepEqual(buttons(page), ["Use the new signature", "Keep the old signature", "Show the edit"]);
+	});
+
+	it("puts the old signature first when the change is in another work tree", async () => {
+		const { page } = await start(<CrossingCard {...form({ ...input, apart: true })} />);
+		await page.screen.findByText(/^Mira works in another work tree/);
+		assert.deepEqual(buttons(page)[0], "Keep the old one for now");
+	});
+
+	it("has the sentence of each change as its heading", async () => {
+		const { page } = await start(
+			<>
+				<CrossingTitle input={input} />
+				<CrossingTitle input={{ ...input, after: null }} />
+				<CrossingTitle input={{ ...input, undone: true }} />
+			</>,
+		);
+		await waitFor(() =>
+			assert.match(
+				document.body.textContent ?? "",
+				/Mira changed quoteRefund\. This edit uses it\..*Mira removed quoteRefund.*Mira took back the change of quoteRefund/,
+			),
+		);
+		assert.ok(page);
 	});
 
 	it("shows a private session with no name, path or code, and the one choice to ask its owner", async () => {
@@ -440,7 +522,7 @@ describe("the crossing card", () => {
 				)}
 			/>,
 		);
-		await page.screen.findByText("A private session changed a contract that this edit uses.");
+		await page.screen.findByText("Its code is not shown. Only its owner can say what this edit must do.");
 		assert.deepEqual(buttons(page), ["Ask its owner"]);
 		assert.equal(document.querySelector("[data-commons-card] code"), null, "no code and no path");
 		fireEvent.click(page.screen.getByRole("button", { name: "Ask its owner" }));
@@ -451,8 +533,22 @@ describe("the crossing card", () => {
 		const { page } = await start(
 			<CrossingCard {...form(input, { canAnswer: false, status: "resolved", mine: { choice: "adopt" } })} />,
 		);
-		await page.screen.findByText("You chose: adopt their contract.");
-		assert.deepEqual(buttons(page), []);
+		await page.screen.findByText("You: use the new signature");
+		assert.deepEqual(buttons(page), ["Show the edit"]);
+	});
+
+	it("names the owner who gets the question", async () => {
+		const { page } = await start(
+			<CrossingCard {...form(input, { canAnswer: false, status: "resolved", mine: { choice: "ask" } })} />,
+		);
+		await page.screen.findByText("You: ask Mira");
+	});
+
+	it("says that another person was first, when an answer came too late", async () => {
+		const { page } = await start(
+			<CrossingCard {...form(input, { failed: true, canAnswer: false, status: "resolved" })} />,
+		);
+		await page.screen.findByText("Another person answered first.");
 	});
 
 	it("says when an answer did not arrive", async () => {
@@ -461,21 +557,46 @@ describe("the crossing card", () => {
 	});
 });
 
-it("the question card gives the owner two answers", async () => {
-	const answers: Reply[] = [];
+describe("the question card", () => {
 	const input: AskInput = {
 		consumer: { letter: "B", name: "Cancel flow on mobile web", person: "Jonas" },
 		file: DIALOG,
 		export: "quoteRefund",
 		before: "a",
 		after: "b",
+		also: [],
+		call: { tool: "edit", excerpt: "+ quoteRefund(booking)" },
 	};
-	const { page } = await start(
-		<AskCard {...form(input, { answer: async ({ reply }) => void answers.push(reply) })} />,
-	);
-	await page.screen.findByText(/^Jonas is about to edit a file that uses your change/);
-	for (const one of page.screen.getAllByRole("button")) fireEvent.click(one);
-	assert.deepEqual(answers, ["adopt", "proceed"]);
+	const asked = (request: string) =>
+		boardWith({ crossings: [crossing("B", "A", { kind: "asked", person: "Mira", file: DIALOG, request })] });
+
+	it("gives the owner two answers, and the edit", async () => {
+		const answers: Reply[] = [];
+		const { page } = await start(
+			<>
+				<AskTitle input={input} />
+				<AskCard {...form(input, { answer: async ({ reply }) => void answers.push(reply) })} />
+			</>,
+			{ board: asked("r1") },
+		);
+		await page.screen.findByText(/^The edit waits 15 minutes/);
+		assert.match(document.body.textContent ?? "", /Must Jonas use your new quoteRefund\?/);
+		await page.user.click(page.screen.getByRole("button", { name: "Yes, use the new one" }));
+		await page.user.click(page.screen.getByRole("button", { name: "No, keep the old one" }));
+		assert.deepEqual(answers, ["adopt", "proceed"]);
+		await page.user.click(page.screen.getByRole("button", { name: "Show the edit" }));
+		page.screen.getByText("quoteRefund(booking)");
+	});
+
+	it("says that the edit no longer waits, and can only be dismissed then", async () => {
+		let declined = 0;
+		const decline = async () => void declined++;
+		const { page } = await start(<AskCard {...form(input, { decline })} />, { board: asked("another") });
+		await page.screen.findByText("The edit no longer waits for this answer.");
+		assert.ok(page.screen.queryByRole("button", { name: /^Yes/ }) === null);
+		await page.user.click(page.screen.getByRole("button", { name: "Dismiss" }));
+		assert.equal(declined, 1);
+	});
 });
 
 /** The Settings part with the Commons held, as the Settings face draws it. */
@@ -493,7 +614,7 @@ describe("the Settings part", () => {
 		const { page, calls } = await start(<SettingsPart />, { ticks });
 		await page.user.click(await page.screen.findByRole("switch", { name: /Include Private sessions/ }));
 		await page.user.click(page.screen.getByRole("switch", { name: /^Brief/ }));
-		const base = page.screen.getByRole("textbox", { name: /Compare with/ });
+		const base = page.screen.getByRole("textbox", { name: /Merge into/ });
 		await page.user.clear(base);
 		await page.user.type(base, "develop{Enter}");
 		await waitFor(() =>
@@ -505,9 +626,19 @@ describe("the Settings part", () => {
 		);
 	});
 
+	it("takes an empty base for the default branch", async () => {
+		const { page, calls } = await start(<SettingsPart />, {
+			ticks,
+			settings: { ...DEFAULT_SETTINGS, base: "develop" },
+		});
+		await page.user.clear(await page.screen.findByRole("textbox", { name: /Merge into/ }));
+		await page.user.click(page.screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => assert.deepEqual(calls, [["setBase", { base: "" }]]));
+	});
+
 	it("changes the gate", async () => {
 		const { page, calls } = await start(<SettingsPart />, { ticks });
-		await page.user.click(await page.screen.findByRole("button", { name: /Before an edit that crosses a change/ }));
+		await page.user.click(await page.screen.findByRole("button", { name: /When edits cross/ }));
 		await page.user.click(await page.screen.findByRole("menuitemradio", { name: "Ask a person" }));
 		await waitFor(() => assert.deepEqual(calls, [["setGate", { gate: "ask" }]]));
 	});

@@ -1,24 +1,46 @@
-// A crossing on the board: one line between the strips of its two sessions, which opens to show both sides.
+// A crossing on the board: one line between the strips of its two sessions, which opens to show the change, the files
+// that use it, and what a person can do.
 
-import { useMessages } from "@earendil-works/pi-roam/v1/web";
+import { Button, ButtonLink } from "@earendil-works/elanor-react";
+import type { RequestId } from "@earendil-works/pi-roam/v1";
+import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
+import { ErrorLine, useAction, useLinkHref, useMessages, useRequest } from "@earendil-works/pi-roam/v1/web";
 import { useId, useState } from "react";
 import { messages } from "../messages.ts";
-import type { CrossingView } from "../model/schemas.ts";
+import type { CrossingView, GateMode } from "../model/schemas.ts";
 import styles from "./commons.module.css";
-import { Contract, Path, Side, whoOf } from "./parts.tsx";
+import { Label, Name, Path, Paths, Signature, whoOf } from "./parts.tsx";
+import type { CommonsHeld } from "./use-commons.ts";
 
-/** The line of an open crossing, and its two sides below it. Open crossings start open: they are why the board is. */
-export function CrossingLine({ crossing }: { readonly crossing: CrossingView }) {
+const TAGS = {
+	open: "tagOpen",
+	held: "tagHeld",
+	asked: "tagAsked",
+	adopting: "tagAdopting",
+	proceeded: "tagProceeded",
+	aligned: "tagAligned",
+	settled: "tagSettled",
+} as const;
+
+type CrossingProps = {
+	readonly crossing: CrossingView;
+	readonly held: CommonsHeld;
+};
+
+/** The line of a crossing, and its detail below it. `first`: whether it starts open. */
+export function CrossingLine({ crossing, held, first }: CrossingProps & { readonly first: boolean }) {
 	const { t } = useMessages(messages);
-	const [open, setOpen] = useState(true);
+	const [open, setOpen] = useState(first);
 	const id = useId();
-	const { letter: changer } = crossing.changer;
-	const { letter: consumer } = crossing.consumer;
+	const { changer, consumer, state } = crossing;
+	const line = t(crossing.export === "" ? "crossingLinePrivate" : "crossingLine", changer.letter, consumer.letter);
 	return (
-		<div data-commons-crossing={crossing.state.kind}>
+		<div className={styles.crossing} data-commons-crossing={state.kind}>
 			<button
 				aria-controls={id}
 				aria-expanded={open}
+				// The breaks inside the name of the export would cut it into words.
+				aria-label={`${crossing.export} ${line}, ${t(TAGS[state.kind])}`.trim()}
 				className={styles.crossingLine}
 				onClick={() => setOpen(!open)}
 				type="button"
@@ -27,81 +49,141 @@ export function CrossingLine({ crossing }: { readonly crossing: CrossingView }) 
 					×
 				</span>
 				<span className={styles.crossingText}>
-					{crossing.export === "" ? (
-						t("crossingLinePrivate", changer, consumer)
-					) : (
+					{crossing.export === "" ? null : (
 						<>
-							<code className={styles.name}>{crossing.export}</code>: {t("crossingLine", changer, consumer)}
+							<Name>{crossing.export}</Name>{" "}
 						</>
 					)}
+					{line}
 				</span>
-				<span className={styles.muted}>{t(open ? "hide" : "show")}</span>
+				<span className={styles.tag} data-kind={state.kind}>
+					{t(TAGS[state.kind])}
+				</span>
 			</button>
-			<div className={styles.crossing} hidden={!open} id={id}>
-				<CrossingDetail crossing={crossing} />
+			<div className={styles.crossingDetail} hidden={!open} id={id}>
+				<CrossingDetail crossing={crossing} held={held} />
 			</div>
 		</div>
 	);
 }
 
-/** Both sides of a crossing, what else is in the reach, and its state. */
-export function CrossingDetail({ crossing }: { readonly crossing: CrossingView }) {
+/** The change, the files that use it, the state of the crossing and its actions. */
+function CrossingDetail({ crossing, held }: CrossingProps) {
 	const { t } = useMessages(messages);
-	const hidden = crossing.export === "";
-	const { state } = crossing;
-	const place =
-		crossing.changedFile === null
-			? undefined
-			: `${crossing.changedFile}${crossing.line === null ? "" : `:${crossing.line}`}`;
+	const { changer, consumer, files, state, landed, apart, undone } = crossing;
+	const { gate } = held.data.board;
 	const more = crossing.othersCount - crossing.others.length;
-	const person = crossing.changer.person ?? undefined;
 	return (
-		<div className={styles.sidesBox}>
+		<>
 			<div className={styles.sides}>
-				<Side letter={crossing.changer.letter} note={person} place={place} title={t("theirSide")}>
-					{hidden ? (
-						<p className={styles.quiet}>
-							{t(crossing.changer.name === null ? "hiddenContract" : "hiddenCrossing")}
-						</p>
+				<section className={styles.side}>
+					<Label>{t(undone ? "signatureBack" : "newSignature")}</Label>
+					{crossing.export === "" ? (
+						<p className={styles.quiet}>{t(changer.name === null ? "hiddenContract" : "hiddenCrossing")}</p>
 					) : (
-						<Contract after={crossing.after} before={crossing.before} />
+						<Signature after={crossing.after} before={crossing.before} />
 					)}
-				</Side>
-				<Side
-					letter={crossing.consumer.letter}
-					note={crossing.consumer.person ?? undefined}
-					place={crossing.file ?? undefined}
-					title={t("consumerSide")}
-				>
-					{crossing.file === null ? <p className={styles.quiet}>{t("hiddenFile")}</p> : null}
-				</Side>
+					{crossing.changedFile === null ? null : <Path line={crossing.line} path={crossing.changedFile} />}
+					{landed || apart || undone ? (
+						<p className={styles.quiet}>{t(undone ? "undone" : landed ? "landed" : "apart")}</p>
+					) : null}
+				</section>
+				<section className={styles.side}>
+					<Label>{t(files.length > 1 ? "affectedFilesHere" : "affectedFile")}</Label>
+					{files.length === 0 ? <p className={styles.quiet}>{t("hiddenFile")}</p> : <Paths paths={files} />}
+					<p className={styles.state}>
+						{state.kind === "aligned" ? (
+							<>
+								{t(state.same ? "stateAlignedSame" : "stateAligned")}{" "}
+								{landed || undone
+									? null
+									: crossing.together
+										? t("mergeBoth")
+										: t("mergeOrder", whoOf(changer), whoOf(consumer))}
+							</>
+						) : (
+							<StateText crossing={crossing} gate={gate} />
+						)}
+					</p>
+					<Actions crossing={crossing} held={held} />
+					{crossing.stale ? <p className={styles.quiet}>{t("stale")}</p> : null}
+				</section>
 			</div>
 			{crossing.others.length === 0 ? null : (
-				<p className={styles.quiet}>
-					{t("alsoReaches")}{" "}
-					{crossing.others.map((path, index) => (
-						<span key={path}>
-							{index === 0 ? "" : ", "}
-							<Path path={path} />
-						</span>
-					))}
-					{more > 0 ? ` ${t("andMore", more)}` : ""}
-				</p>
+				<section>
+					<Label>{t("alsoReaches")}</Label>
+					<Paths paths={crossing.others} />
+					{more > 0 ? <p className={styles.quiet}>{t("andMore", more)}</p> : null}
+				</section>
 			)}
-			<p className={styles.state} data-tone={state.kind === "aligned" ? "ok" : "warn"}>
-				{state.kind === "open"
-					? t("stateOpen")
-					: state.kind === "held"
-						? t("stateHeld")
-						: state.kind === "asked"
-							? t("stateAsked", state.person)
-							: state.kind === "adopting"
-								? t("stateAdopting")
-								: state.kind === "aligned"
-									? t("stateAligned", whoOf(crossing.changer), whoOf(crossing.consumer))
-									: t("stateProceeded")}
-			</p>
-			{crossing.stale ? <p className={styles.quiet}>{t("stale")}</p> : null}
+		</>
+	);
+}
+
+const OPEN = { tell: "stateOpenTell", ask: "stateOpenAsk", off: "stateOpenOff" } as const;
+
+function StateText({ crossing, gate }: { readonly crossing: CrossingView; readonly gate: GateMode }) {
+	const { t } = useMessages(messages);
+	const { state, apart, landed } = crossing;
+	switch (state.kind) {
+		case "open":
+			return t(OPEN[gate]);
+		case "held":
+			return t("stateHeld");
+		case "asked":
+			return t("stateAsked", state.person);
+		case "adopting":
+			return t(apart && !landed ? "stateAdoptingApart" : "stateAdopting");
+		case "proceeded":
+			return t("stateProceeded");
+		case "settled":
+			return t("stateSettled");
+		case "aligned":
+			return null;
+	}
+}
+
+/** The way to the question that an edit waits for, for a person who may answer it; else a way to end the crossing. */
+function Actions({ crossing: { id, state }, held }: CrossingProps) {
+	const { t } = useMessages(messages);
+	const action = useAction(held);
+	const { decide } = held.can;
+	switch (state.kind) {
+		case "held":
+		case "asked":
+			return state.request === "" ? null : <AnswerLink request={state.request as RequestId} />;
+		case "open":
+		case "adopting":
+		case "proceeded":
+			return decide === undefined ? null : (
+				<div className={styles.actions}>
+					<Button
+						hierarchy="secondary"
+						onClick={() => action.run((ctx) => decide.settle({ id }, ctx))}
+						pending={action.pending}
+						type="button"
+					>
+						{t("settle")}
+					</Button>
+					<ErrorLine text={action.error} />
+				</div>
+			);
+		default:
+			return null;
+	}
+}
+
+/** The Inbox belongs to the coding app. Without the app in the address, Roam opens the home page of the person. */
+const inboxAddress = (request: RequestId) => `/-/~inbox/${request}?app=${CodingApp}`;
+
+function AnswerLink({ request }: { readonly request: RequestId }) {
+	const { t } = useMessages(messages);
+	const href = useLinkHref();
+	const { view } = useRequest(request);
+	if (view?.canAnswer !== true) return null;
+	return (
+		<div className={styles.actions}>
+			<ButtonLink href={href(inboxAddress(request))}>{t("answer")}</ButtonLink>
 		</div>
 	);
 }

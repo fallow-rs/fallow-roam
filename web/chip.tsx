@@ -14,6 +14,7 @@ import {
 import { CommonsPane } from "../contract.web.ts";
 import { messages } from "../messages.ts";
 import { chipOf } from "../model/arrange.ts";
+import { useMergeText } from "./strip.tsx";
 import { useCommons } from "./use-commons.ts";
 
 export function HeaderChip({ session }: SessionPartProps) {
@@ -30,21 +31,32 @@ function CommonsChip({ session }: { readonly session: SessionId }) {
 	const { t } = useMessages(messages);
 	const side = useSessionSide();
 	const commons = useCommons(session);
+	const mergeText = useMergeText();
 	// No Commons here, or not known yet: the header has nothing to say.
 	if (commons.kind !== "ready") return null;
 	const state = chipOf(commons.held.data.board, session);
-	const text =
-		state.kind === "crossing"
-			? t("chipCrossing", state.count)
-			: state.kind === "aligned"
-				? t("chipAligned", state.order)
-				: t(state.kind === "clear" ? "chipClear" : "chipProblem");
+	const text = ((): string => {
+		switch (state.kind) {
+			case "clear":
+				return t("chipClear");
+			case "answer":
+				return t("chipAnswer");
+			case "waits":
+				return t("chipWaits", state.person);
+			case "crossing":
+				return t("chipCrossing", state.count);
+			case "merge":
+				return mergeText(state.merge);
+			case "problem":
+				return t("chipProblem");
+		}
+	})();
 	return (
 		<Chip.Root
 			aria-label={t("chipLabel", text)}
 			data-commons-chip={state.kind}
 			render={side === undefined ? undefined : <button onClick={() => side.open(CommonsPane)} type="button" />}
-			semantic={state.kind === "crossing" ? "warning" : state.kind === "aligned" ? "positive" : "neutral"}
+			semantic={state.kind === "answer" ? "warning" : state.kind === "merge" ? "positive" : "neutral"}
 			variant="soft"
 		>
 			<Chip.Label>{t("boardTitle")}</Chip.Label>

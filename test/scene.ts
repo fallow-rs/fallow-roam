@@ -27,7 +27,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
-import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { makeThing, makeWorkspace, OneThing, RequestOutcomeOf, Things } from "@earendil-works/pi-roam/v1/server";
 import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	callAnswer,
@@ -56,6 +56,8 @@ export type SceneOptions = {
 	readonly privateSessions?: boolean;
 	/** Adds files to the repository before its first commit. */
 	readonly prepare?: (folder: string) => void;
+	/** The folder of the repository that holds the workspace, and that the project works in; left out: its root. */
+	readonly within?: string;
 	/** False: a server without the plugin, and so a project without a Commons. */
 	readonly plugin?: boolean;
 };
@@ -96,8 +98,8 @@ export class Scene {
 	async #start(options: SceneOptions): Promise<void> {
 		this.#temp = await mkdtemp(join(tmpdir(), "commons-"));
 		const folder = join(this.#temp, "harbourline");
-		prepareRepository(folder, options.prepare);
-		this.folder = ids.folder(folder);
+		prepareRepository(folder, options.prepare, options.within);
+		this.folder = ids.folder(join(folder, options.within ?? ""));
 		const fallow = options.fallow ?? "delta";
 		// The machine's commands run in this process's environment: the stand-in goes first on PATH.
 		const real = fallow === "delta" ? process.env.FALLOW_BIN : undefined;
@@ -176,6 +178,20 @@ export class Scene {
 		return folder;
 	}
 
+	/** A person runs a git command in a terminal. */
+	git(...args: string[]): string {
+		const who = ["-c", "user.name=Mira", "-c", "user.email=mira@harbourline.invalid", "-c", "commit.gpgSign=false"];
+		return execFileSync("git", [...who, ...args], { cwd: this.folder, encoding: "utf8", stdio: "pipe" });
+	}
+
+	/** Puts another program in the place of `fallow`; answers how to put the first one back. */
+	replaceFallow(script: string): () => void {
+		const program = join(this.#temp, "bin", "fallow");
+		const before = readFileSync(program, "utf8");
+		writeFileSync(program, script, { mode: 0o755 });
+		return () => writeFileSync(program, before, { mode: 0o755 });
+	}
+
 	/** Makes `git` take `ms` longer to find the root of a work tree. */
 	slowGit(ms: number): void {
 		const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
@@ -233,6 +249,22 @@ export class Scene {
 			const feed = await this.mainOf(session, ctx);
 			await withTicks(feed, "send")!.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ctx);
 		}, who);
+	}
+
+	/** A person stops what the session's agent does. */
+	async stop(session: SessionId): Promise<void> {
+		await this.as(async (ctx) => withTicks(await this.mainOf(session, ctx), "stop")!.abort(ctx));
+	}
+
+	/** Waits until the request settled, and says how. */
+	async settled(request: string): Promise<{ kind: string; why?: string }> {
+		return this.asServer(async (ctx) => {
+			const { outcome } = await ctx.get(RequestOutcomeOf, { request: request as never });
+			return (await until(outcome, (now) => now.kind !== "open", within("the settled request", ctx))) as {
+				kind: string;
+				why?: string;
+			};
+		});
 	}
 
 	/** A new person with the role Editor in the project. */
@@ -369,6 +401,12 @@ export const CHANGE_AGAIN = callAnswer("edit", {
 	edits: [{ oldText: "legs: readonly LegId[]): Quote", newText: "legs: readonly LegId[], at: Date): Quote" }],
 });
 
+/** Session A takes its change of `quoteRefund` back. */
+export const REVERT_CONTRACT = callAnswer("write", {
+	path: "packages/payments/src/refund.ts",
+	content: readFileSync(new URL("../demo/harbourline/packages/payments/src/refund.ts", import.meta.url), "utf8"),
+});
+
 /** Session B edits the refund dialog on the old contract. */
 export const EDIT_DIALOG_OLD = callAnswer("edit", {
 	path: "apps/web/src/account/refund-dialog.tsx",
@@ -407,12 +445,14 @@ export function dialog(scene: Scene, folder: string = scene.folder): string {
  */
 export async function changeContract(scene: Scene, more: readonly string[] = []) {
 	const a = await scene.session("Partial refunds", [CHANGE_CONTRACT, "Done.", ...more]);
-	await scene.send(a);
+	// Another person than the owner of the scene, who works in session B: a person gets no question about their own change.
+	const mira = await scene.person("Mira");
+	await scene.send(a, "Go.", mira);
 	await scene.said(a, "Done.");
 	const started = performance.now();
 	const board = await scene.boardWhen(
 		(now) => now.strips.some((strip) => strip.changed.includes("quoteRefund")),
 		"the change on the board",
 	);
-	return { a, board, ms: performance.now() - started };
+	return { a, mira, board, ms: performance.now() - started };
 }

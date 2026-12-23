@@ -74,7 +74,7 @@ function reports(store: Store, seen: Store, event: CrossingEvent): Store {
 		: crossingEvent(found.store, found.row.id, event, { call: "held", told: "1" });
 }
 
-const HOLD = { kind: "hold", conversation: "1", request: "r1" } as const;
+const HOLD = { kind: "hold", conversation: "1", request: "r1", file: DIALOG } as const;
 const ADOPT = { kind: "answer", choice: "adopt", by: "Jonas", at: 30 } as const;
 const ASK = { kind: "answer", choice: "ask", by: "Jonas", at: 30, asked: { person: "Mira", request: "r2" } } as const;
 
@@ -123,10 +123,29 @@ describe("a contract that changes again before the decision", () => {
 describe("aligned", () => {
 	const adopted = () => reports(crossed(), crossed(), ADOPT);
 
-	it("does not follow from the held call sent again", () => {
+	it("says whether the edit is the held one, sent again as it was", () => {
+		const view = (store: Store) => boardOf(store, DEFAULT_SETTINGS).crossings[0]!.state;
 		const again = claimed(adopted(), "sb", DIALOG, 31, "held");
-		assert.equal(only(again).state.kind, "adopting");
-		assert.equal(only(claimed(again, "sb", DIALOG, 32, "another")).state.kind, "aligned");
+		assert.deepEqual(view(again), { kind: "aligned", same: true });
+		assert.deepEqual(view(claimed(again, "sb", DIALOG, 32, "another")), { kind: "aligned", same: false });
+	});
+
+	it("does not follow from an edit of a conversation that got no contract", () => {
+		const other = claim(adopted(), {
+			session: "sb",
+			name: "sb",
+			private: false,
+			person: null,
+			conversation: "a subagent",
+			tool: "edit",
+			machine: "m1",
+			root: ROOT,
+			repository: `${ROOT}/.git`,
+			file: DIALOG,
+			call: "x",
+			at: 31,
+		});
+		assert.equal(only(other).state.kind, "adopting");
 	});
 
 	it("follows from an answer that came before the hold", () => {
@@ -155,12 +174,18 @@ describe("a tell that came too late", () => {
 describe("the support of each side", () => {
 	const healthy = (store: Store) => delta(claimed(store, "sc", "x.ts", 3, "c", OTHER), [], 12, OTHER);
 
-	for (const status of ["failed", "unsupported", "no-fallow"] as const)
+	for (const status of ["unsupported", "no-fallow"] as const)
 		it(`holds nothing for an old change after a ${status} run, also beside a healthy repository`, () => {
 			assert.equal(decide(index(healthy(crossed())), CALL).kind, "hold");
 			assert.equal(decide(index(fails(crossed(), status, ROOT)), CALL).kind, "pass");
 			assert.equal(decide(index(fails(healthy(crossed()), status, ROOT)), CALL).kind, "pass");
 		});
+
+	it("still holds for the last good changes after a failed run, and the crossing is stale", () => {
+		const store = fails(crossed(), "failed", ROOT);
+		assert.equal(decide(index(store), CALL).kind, "hold");
+		assert.equal(only(store).stale, true);
+	});
 
 	it("looks at the root of the call and at the root of the change", () => {
 		const tree = "/work/tree";
@@ -183,16 +208,20 @@ describe("the support of each side", () => {
 		};
 		const call = { ...CALL, folder: tree };
 		assert.equal(decide(index(inTree(crossed())), call).kind, "hold", "no run ended in the new work tree yet");
-		assert.equal(decide(index(fails(inTree(crossed()), "failed", tree)), call).kind, "pass", "the root of the call");
 		assert.equal(
-			decide(index(fails(inTree(crossed()), "failed", ROOT)), call).kind,
+			decide(index(fails(inTree(crossed()), "unsupported", tree)), call).kind,
+			"pass",
+			"the root of the call",
+		);
+		assert.equal(
+			decide(index(fails(inTree(crossed()), "unsupported", ROOT)), call).kind,
 			"pass",
 			"the root of the change",
 		);
 	});
 
 	it("still holds when another repository fails", () => {
-		assert.equal(decide(index(fails(healthy(crossed()), "failed", OTHER)), CALL).kind, "hold");
+		assert.equal(decide(index(fails(healthy(crossed()), "unsupported", OTHER)), CALL).kind, "hold");
 	});
 });
 

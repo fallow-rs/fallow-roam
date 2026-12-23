@@ -40,11 +40,20 @@ const ENV: Record<string, string> = {
 };
 
 type Commands = {
-	readonly version: () => readonly string[];
-	readonly brief: (base: string) => readonly string[];
-	readonly workspaces: () => readonly string[];
-	readonly guard: (files: readonly string[]) => readonly string[];
+	readonly version: (program: string) => readonly string[];
+	readonly brief: (program: string, base: string) => readonly string[];
+	readonly workspaces: (program: string) => readonly string[];
+	readonly guard: (program: string, files: readonly string[]) => readonly string[];
 	readonly gitRoot: () => readonly string[];
+	readonly gitBranches: () => readonly string[];
+	readonly gitCommits: (base: string) => readonly string[];
+	readonly gitFork: (base: string) => readonly string[];
+	readonly gitDiffer: (commit: string) => readonly string[];
+	readonly gitNew: () => readonly string[];
+	readonly gitHolds: (commit: string) => readonly string[];
+	readonly gitManifests: () => readonly string[];
+	readonly gitWorkspaces: () => readonly string[];
+	readonly gitTracks: (file: string) => readonly string[];
 };
 
 /** A file name as an argument that no command reads as a flag: `./` goes before a name that starts with `-`. */
@@ -56,15 +65,91 @@ const fileArgument = (file: string): string => (file.startsWith("-") ? `./${file
  */
 export const isBase = (base: string): boolean => /^[^\s\-\p{Cc}][^\p{Cc}]*$/u.test(base);
 
-/** The argument arrays the plugin runs. Nothing else builds a command line. */
+/** The argument arrays the plugin runs. Nothing else builds a command line. `program`: the Fallow to run. */
 export const COMMANDS: Commands = {
-	version: () => ["fallow", "--version"],
-	brief: (base: string) => ["fallow", "audit", "--base", base, "--brief", "--format", "json", "--quiet"],
-	workspaces: () => ["fallow", "project", "workspaces", "--format", "json", "--quiet"],
-	guard: (files: readonly string[]) => ["fallow", "guard", ...files.map(fileArgument), "--format", "json", "--quiet"],
+	version: (program: string) => [program, "--version"],
+	brief: (program: string, base: string) => [
+		program,
+		"audit",
+		"--base",
+		base,
+		"--brief",
+		"--format",
+		"json",
+		"--quiet",
+	],
+	workspaces: (program: string) => [program, "project", "workspaces", "--format", "json", "--quiet"],
+	guard: (program: string, files: readonly string[]) => [
+		program,
+		"guard",
+		...files.map(fileArgument),
+		"--format",
+		"json",
+		"--quiet",
+	],
 	/** Two lines: the root of the work tree, and the git folder that all work trees of the repository share. */
 	gitRoot: () => ["git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+	/** The branches that can be the default one, each with what it points to. */
+	gitBranches: () => ["git", "for-each-ref", "--format=%(refname) %(symref)", ...DEFAULT_BRANCHES],
+	/** Two lines: the commit of the work tree, and the one of `base`. */
+	gitCommits: (base: string) => ["git", "rev-parse", "HEAD^{commit}", `${base}^{commit}`],
+	/** The commit where the work tree left `base`. */
+	gitFork: (base: string) => ["git", "merge-base", base, "HEAD"],
+	/** The files that are different in the work tree than in `commit`. */
+	gitDiffer: (commit: string) => ["git", "diff", "--name-only", "--no-renames", "-z", commit, "--"],
+	/** The files that git does not know yet. */
+	gitNew: () => ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+	/** Ends well when `commit` is in the history of the work tree. */
+	gitHolds: (commit: string) => ["git", "merge-base", "--is-ancestor", commit, "HEAD"],
+	/** The files that make a folder a package or a workspace. */
+	gitManifests: () => [
+		"git",
+		"ls-files",
+		"--cached",
+		"--others",
+		"--exclude-standard",
+		"-z",
+		"--",
+		":(glob)**/package.json",
+		":(glob)**/pnpm-workspace.yaml",
+	],
+	/** The packages that hold a workspace. */
+	gitWorkspaces: () => [
+		"git",
+		"grep",
+		"--untracked",
+		"-l",
+		"-z",
+		"-F",
+		'"workspaces"',
+		"--",
+		":(glob)**/package.json",
+	],
+	/** Gives the name of `file` when it is part of the repository. */
+	gitTracks: (file: string) => ["git", "ls-files", "--cached", "--", `:(literal)${file}`],
 };
+
+/** What the default branch can be, the best one first: the one of the remote, then the usual names. */
+const DEFAULT_BRANCHES = [
+	"refs/remotes/origin/HEAD",
+	"refs/remotes/origin/main",
+	"refs/remotes/origin/master",
+	"refs/heads/main",
+	"refs/heads/master",
+];
+
+/** The default branch in the output of `gitBranches`; `undefined`: none of them is there. */
+export function defaultBranch(output: string): string | undefined {
+	const found = new Map(
+		output.split("\n").map((line) => {
+			const [name = "", target = ""] = line.trim().split(" ");
+			return [name, target] as const;
+		}),
+	);
+	const name = DEFAULT_BRANCHES.find((one) => found.has(one));
+	const branch = name === undefined ? undefined : found.get(name) || name;
+	return branch?.replace(/^refs\/(remotes|heads)\//, "");
+}
 
 /** Runs `argv` in `cwd` on `env`, for at most `timeout` ms, its stdout kept to `limit` characters. */
 export async function run(

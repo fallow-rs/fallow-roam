@@ -139,7 +139,7 @@ try {
 	if (shots) {
 		await scene.said(b, "The dialog passes the legs of the booking.");
 		await fresh();
-		await shoot("board-aligned", mira, a, BOARD, '[data-commons-crossing="aligned"]', ASK_A);
+		await shoot("board-aligned", mira, a, BOARD, "[data-commons-strip]", ASK_A);
 	}
 	if (!play) {
 		console.log("\n  Ctrl-C ends the demo.\n");

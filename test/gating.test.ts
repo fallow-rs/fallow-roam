@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT, type JsonValue } from "@earendil-works/pi-roam/v1";
 import type { RequestSettledValue } from "@earendil-works/pi-roam/v1/worker";
 import type { Cross, CrossingInput } from "../contract.ts";
 import type { ContractChange } from "../fallow/contract-source.ts";
-import { beforeEdit, type Env, type GateApi, HOOK_MS, knowRoot } from "../gating.ts";
+import { beforeEdit, type Env, type GateApi, HOOK_MS, knowRoot, readNow } from "../gating.ts";
 import { indexOf } from "../model/board.ts";
 import { rootKey } from "../model/paths.ts";
 import { DEFAULT_SETTINGS, EMPTY_STORE, type GateIndex, type GateMode } from "../model/schemas.ts";
@@ -33,7 +33,11 @@ const CALL = {
 	arguments: { path: DIALOG, edits: [{ oldText: "a", newText: "quoteRefund(booking)" }] },
 };
 
-function indexWith(change: ContractChange | null, mode: GateMode, hidden = false): GateIndex {
+function indexWith(
+	change: ContractChange | readonly ContractChange[] | null,
+	mode: GateMode,
+	hidden = false,
+): GateIndex {
 	const store = claim(EMPTY_STORE, {
 		session: "sa",
 		name: "Secret name",
@@ -49,13 +53,22 @@ function indexWith(change: ContractChange | null, mode: GateMode, hidden = false
 		at: 1,
 	});
 	const key = rootKey("m1", ROOT);
-	const changes = change === null ? [] : [change];
+	const changes = change === null ? [] : [change].flat();
 	const outcome = { kind: "delta", version: "4.0.0", complete: true, changes, packages: [] } as const;
 	const index = indexOf(ran(started(store, key, 9), key, outcome, 9, 10), { ...DEFAULT_SETTINGS, gate: mode }, "sb");
 	// The own work tree of session B, as the index has it once B claims a file.
-	const [root] = index.changes.map(({ repository }) => ({ machine: "m1", root: ROOT, repository, supported: true }));
+	const [root] = index.changes.map(({ repository, tree }) => ({
+		machine: "m1",
+		root: ROOT,
+		repository,
+		tree,
+		own: true,
+		supported: true,
+	}));
 	return { ...index, roots: root === undefined ? index.roots : [root] };
 }
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 type Reply = { readonly state: string } | null;
 
@@ -72,9 +85,9 @@ function worker(mode: GateMode, options: { hidden?: boolean; cross?: (cross: Cro
 		memos: new Map<string, JsonValue>(),
 		settled: undefined as RequestSettledValue | undefined,
 		raise: async () => {},
-		visit: async () => null as { machine: string; root: string; repository: string } | null,
+		visit: async () => null as Omit<GateIndex["roots"][number], "supported"> | null,
 	};
-	const env: Env = {
+	const env: Mutable<Env> = {
 		commons: () => ({
 			index: seen.index,
 			privateSessions: true,
@@ -91,10 +104,12 @@ function worker(mode: GateMode, options: { hidden?: boolean; cross?: (cross: Cro
 		who: () => ({ name: "B", private: false }),
 		person: () => null,
 		withdraw: async (request) => void seen.withdrawn.push(request),
-		told: new Set(),
+		told: new Map(),
+		asking: new Set(),
 		roots: new Map(),
+		stumbles: new Map(),
 	};
-	const api: GateApi = {
+	const api: Mutable<GateApi> = {
 		conversation: "1",
 		location: async () => ({ machine: "m1", folder: seen.folder }),
 		raise: async (input) => {
@@ -103,6 +118,7 @@ function worker(mode: GateMode, options: { hidden?: boolean; cross?: (cross: Cro
 			return { request: `card-${seen.cards.length}`, status: "open" };
 		},
 		settled: async () => seen.settled,
+		person: async () => {},
 		now: () => Date.now(),
 		keep: async <T extends JsonValue>(name: string, candidate: T) => {
 			if (!seen.memos.has(name)) seen.memos.set(name, candidate);
@@ -128,6 +144,45 @@ const failures: unknown[] = [];
 const note = (error: unknown) => failures.push(error);
 process.on("unhandledRejection", note);
 afterEach(() => assert.deepEqual(failures.splice(0), [], "no error is left with nobody to take it"));
+
+describe("a held call that wakes when the gate can not look", () => {
+	it("waits on while the Commons is away, as in an update of the plugin, and then takes the answer", async () => {
+		const one = worker("ask");
+		assert.ok((await one.edit()).answer?.sleep);
+		const { commons } = one.env;
+		one.env.commons = () => undefined;
+		assert.ok((await one.answered("adopt")).answer?.sleep, "not let go");
+		assert.ok((await one.edit()).answer?.sleep);
+		one.env.commons = commons;
+		assert.match((await one.edit()).answer?.block ?? "", /quoteRefund/);
+	});
+
+	it("waits on when a look takes too long", async () => {
+		const one = worker("ask");
+		await one.edit();
+		const { settled } = one.api;
+		one.api.settled = () => sleep(1_200).then(() => undefined);
+		assert.ok((await one.edit()).answer?.sleep, "not let go");
+		one.api.settled = settled;
+		assert.match((await one.answered("adopt")).answer?.block ?? "", /quoteRefund/);
+	});
+
+	it("goes on after a time, and holds no other call for it", async () => {
+		const one = worker("ask");
+		await one.edit();
+		one.env.commons = () => undefined;
+		let looks = 0;
+		while ((await one.edit()).answer !== undefined) assert.ok(++looks < 100, "it ends");
+		assert.ok(looks > 5, `${looks} looks`);
+		assert.equal(one.env.asking.size, 0);
+	});
+
+	it("lets a call with no card go at once", async () => {
+		const one = worker("ask");
+		one.env.commons = () => undefined;
+		assert.equal((await one.edit()).answer, undefined);
+	});
+});
 
 describe("a server that does not answer", () => {
 	it("tell: a rejected report lets the edit go, and the agent counts as not told", async () => {
@@ -180,7 +235,7 @@ describe("a server that does not answer", () => {
 	it("ask: a rejected hold report leaves the call on its card, and the answer still counts", async () => {
 		const one = worker("ask", { cross: async () => Promise.reject(new Error("no")) });
 		assert.ok((await one.edit()).answer?.sleep);
-		assert.match((await one.answered("adopt")).answer?.block ?? "", /A person chose: adopt their contract/);
+		assert.match((await one.answered("adopt")).answer?.block ?? "", /A person decided: follow the new contract/);
 		// The reports are tried again; let them end before the test does.
 		await sleep(2_300);
 	});
@@ -226,6 +281,103 @@ describe("a decision about an earlier contract", () => {
 	});
 });
 
+describe("an edit that uses several changed exports", () => {
+	const FEE: ContractChange = {
+		...V1,
+		export: "feeOf",
+		before: "feeOf(b: B): number",
+		after: "feeOf(b: B): Money",
+		line: 20,
+	};
+	const TAX: ContractChange = {
+		...V1,
+		export: "taxOf",
+		before: "taxOf(b: B): number",
+		after: null,
+		status: "removed",
+		line: null,
+	};
+	const all = [V1, FEE, TAX];
+
+	it("tell: one hold gives all of them, and the next edit goes", async () => {
+		const one = worker("tell");
+		one.seen.index = indexWith(all, "tell");
+		const text = (await one.edit()).answer?.block ?? "";
+		assert.match(text, /changed 3 contracts that web\/dialog\.tsx uses/);
+		for (const { export: name } of all) assert.match(text, new RegExp(`\\d\\. \`${name}\`, at p/refund\\.ts`));
+		assert.match(text, /none, the export is gone/);
+		assert.deepEqual(one.kinds(), ["tell", "tell", "tell"]);
+		assert.match((await one.edit()).answer?.block ?? "", /changed 3 contracts/, "a call of the same round");
+		readNow(one.env, "1");
+		assert.equal((await one.edit()).answer, undefined);
+	});
+
+	it("tell: a change that the server refuses is not in the text", async () => {
+		const [, fee] = indexWith(all, "tell").changes;
+		const one = worker("tell", { cross: async ({ change }) => (change === fee?.key ? null : { state: "adopting" }) });
+		one.seen.index = indexWith(all, "tell");
+		const text = (await one.edit()).answer?.block ?? "";
+		assert.match(text, /changed 2 contracts/);
+		assert.doesNotMatch(text, /feeOf/);
+	});
+
+	it("ask: one card shows all of them, and the choice counts for each", async () => {
+		for (const [choice, kind] of [
+			["adopt", "answer"],
+			["proceed", "answer"],
+		] as const) {
+			const one = worker("ask");
+			one.seen.index = indexWith(all, "ask");
+			assert.ok((await one.edit()).answer?.sleep);
+			assert.deepEqual(
+				one.seen.cards.map((card) => [card.export, card.also.map((other) => other.export)]),
+				[["quoteRefund", ["feeOf", "taxOf"]]],
+			);
+			const { answer } = await one.answered(choice);
+			assert.equal(answer?.block !== undefined, choice === "adopt");
+			assert.deepEqual(one.kinds(), ["hold", kind, kind, kind]);
+			assert.equal(new Set(one.seen.events.slice(1).map(({ change }) => change)).size, 3);
+		}
+	});
+
+	it("ask: the owner is asked one time, with the other changes", async () => {
+		const one = worker("ask");
+		one.seen.index = indexWith(all, "ask");
+		await one.edit();
+		assert.ok((await one.answered("ask")).answer?.sleep);
+		const [, asks] = one.seen.events;
+		assert.deepEqual(
+			asks?.event.kind === "answer" ? asks.event.also : undefined,
+			one.seen.index.changes.slice(1).map(({ key }) => key),
+		);
+	});
+
+	it("ask: when another one of them changes again, only a choice for the new contracts stands", async () => {
+		const later = [V1, { ...FEE, after: "feeOf(b: B, at: Date): Money" }, TAX];
+		const kept = worker("ask");
+		kept.seen.index = indexWith(all, "ask");
+		await kept.edit();
+		kept.seen.index = indexWith(later, "ask");
+		assert.match((await kept.answered("proceed")).answer?.block ?? "", /changed the contract again/);
+		const adopted = worker("ask");
+		adopted.seen.index = indexWith(all, "ask");
+		await adopted.edit();
+		adopted.seen.index = indexWith(later, "ask");
+		assert.match((await adopted.answered("adopt")).answer?.block ?? "", /at: Date[\s\S]*These are the newest ones/);
+	});
+
+	it("ask: when the first one is gone, the next edit asks about the others", async () => {
+		const one = worker("ask");
+		one.seen.index = indexWith(all, "ask");
+		await one.edit();
+		one.seen.index = indexWith([FEE, TAX], "ask");
+		assert.match((await one.answered("adopt")).answer?.block ?? "", /Send the edit again/);
+	});
+});
+
+/** The held call, for the owner to read. */
+const EXCERPT = "- a\n+ quoteRefund(booking)";
+
 describe("a Private changer in the Ask mode", () => {
 	it("gives a card with no name, no path and no code, and asks the owner only", async () => {
 		const one = worker("ask", { hidden: true });
@@ -235,19 +387,25 @@ describe("a Private changer in the Ask mode", () => {
 		assert.equal(card?.askable, true);
 		assert.ok((await one.answered("ask")).answer?.sleep, "the call waits for the owner");
 		const { event } = one.seen.events.at(-1)!;
-		assert.deepEqual(event, { kind: "answer", choice: "ask", by: "a person" });
+		assert.deepEqual(event, { kind: "answer", choice: "ask", by: "a person", excerpt: EXCERPT });
 	});
 
 	it("takes no other choice than to ask", async () => {
 		const one = worker("ask", { hidden: true });
 		await one.edit();
 		assert.ok((await one.answered("proceed")).answer?.sleep);
-		assert.deepEqual(one.seen.events.at(-1)?.event, { kind: "answer", choice: "ask", by: "a person" });
+		assert.deepEqual(one.seen.events.at(-1)?.event, {
+			kind: "answer",
+			choice: "ask",
+			by: "a person",
+			excerpt: EXCERPT,
+		});
 	});
 });
 
 describe("the root of a new work tree", () => {
-	const place = { machine: "m1", root: "/work/tree", repository: indexWith(V1, "tell").changes[0]!.repository };
+	const { repository } = indexWith(V1, "tell").changes[0]!;
+	const place = { machine: "m1", root: "/work/tree", repository, tree: "tree-b", own: true };
 
 	it("is read before the edit, so the gate asks the server nothing", async () => {
 		const one = worker("tell");
@@ -270,4 +428,18 @@ describe("the root of a new work tree", () => {
 		await sleep(700);
 		assert.match((await one.edit()).answer?.block ?? "", /quoteRefund/, "the next edit has it");
 	});
+});
+
+it("names the session and not the person, and asks nobody, when one person works in both sessions", async () => {
+	const one = worker("ask");
+	one.env.person = () => ({ person: "p-mira", name: "Mira" });
+	await one.edit();
+	const [card] = one.seen.cards;
+	assert.deepEqual(card?.changer, { letter: "A", name: "Secret name", person: null });
+	assert.equal(card?.askable, false);
+	const other = worker("ask");
+	other.env.person = () => ({ person: "p-jonas", name: "Jonas" });
+	await other.edit();
+	assert.equal(other.seen.cards[0]?.changer.person, "Mira");
+	assert.equal(other.seen.cards[0]?.askable, true);
 });

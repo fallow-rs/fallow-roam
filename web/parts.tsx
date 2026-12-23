@@ -1,9 +1,10 @@
-// Small parts that the board and the request cards share: a session's mark, a path, a contract and a call.
+// Small parts that the board and the request cards share: a path, a signature and a call.
 
+import { Button } from "@earendil-works/elanor-react";
 import { useMessages } from "@earendil-works/pi-roam/v1/web";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, type ReactNode, useId, useState } from "react";
 import { messages } from "../messages.ts";
-import type { DiffLine } from "../model/arrange.ts";
+import { type DiffLine, signatureLines } from "../model/arrange.ts";
 import type { SessionView } from "../model/schemas.ts";
 import styles from "./commons.module.css";
 
@@ -17,102 +18,143 @@ export function markOf(letter: string): string {
 	return String((((n - 1) % MARKS) + MARKS) % MARKS);
 }
 
-/** A session's letter in a small box. */
-export function Mark({ letter }: { readonly letter: string }) {
-	const { t } = useMessages(messages);
-	return (
-		<span aria-label={t("sessionMark", letter)} className={styles.mark} data-mark={markOf(letter)} role="img">
-			{letter}
-		</span>
-	);
-}
-
 /** A session in words: its letter, and its person when one is known. */
 export function whoOf(view: Pick<SessionView, "letter" | "person">): string {
 	return view.person === null ? view.letter : `${view.letter} (${view.person})`;
 }
 
-/** A path that breaks after a slash and not inside a name. */
-export function Path({ path }: { readonly path: string }) {
-	const parts = path.split("/");
+/** A name of code that breaks before a capital or after a dash, and not in the middle of a word. */
+function Breaks({ text }: { readonly text: string }) {
 	let at = 0;
+	return text.split(/(?<=[-_.])|(?<=[a-z0-9])(?=[A-Z])/).map((part) => {
+		at += part.length;
+		return (
+			<Fragment key={at}>
+				{at === part.length ? null : <wbr />}
+				{part}
+			</Fragment>
+		);
+	});
+}
+
+/** The name of an export. `inTitle`: it has the size of the heading that it is in. */
+export function Name({ children, inTitle = false }: { readonly children: string; readonly inTitle?: boolean }) {
 	return (
-		<span className={styles.path}>
-			{parts.map((part, index) => {
-				at += part.length + 1;
-				return (
-					<Fragment key={at}>
-						{index === parts.length - 1 ? part : `${part}/`}
-						{index === parts.length - 1 ? null : <wbr />}
-					</Fragment>
-				);
-			})}
+		<code className={inTitle ? styles.titleName : styles.name}>
+			<Breaks text={children} />
+		</code>
+	);
+}
+
+/** A path with its file name first: the folder is what a reader needs last. `line`: added to the name. */
+export function Path({ path, line = null }: { readonly path: string; readonly line?: number | null }) {
+	const cut = path.lastIndexOf("/");
+	return (
+		<span className={styles.path} title={path}>
+			<span>
+				<Breaks text={path.slice(cut + 1)} />
+				{line === null ? null : `:${line}`}
+			</span>
+			{cut < 0 ? null : (
+				<>
+					{" "}
+					<span className={styles.folder}>
+						{path
+							.slice(0, cut)
+							.split("/")
+							.map((part, index) => (
+								// biome-ignore lint/suspicious/noArrayIndexKey: the parts of one path keep their order.
+								<Fragment key={index}>
+									{index === 0 ? null : (
+										<>
+											/<wbr />
+										</>
+									)}
+									{part}
+								</Fragment>
+							))}
+					</span>
+				</>
+			)}
 		</span>
 	);
 }
 
-/** One side of a crossing: its head, what it holds, and where it is. */
-export function Side({
-	letter,
-	title,
-	note,
-	children,
-	place,
-}: {
-	readonly letter: string;
-	readonly title: ReactNode;
-	readonly note?: ReactNode;
-	readonly children?: ReactNode;
-	readonly place?: string | undefined;
-}) {
+export function Paths({ paths }: { readonly paths: readonly string[] }) {
 	return (
-		<div className={styles.side}>
-			<div className={styles.sideHead}>
-				<Mark letter={letter} />
-				<span className={styles.sideTitle}>{title}</span>
-				{note === undefined ? null : <span className={styles.muted}>{note}</span>}
-			</div>
-			{children}
-			{place === undefined ? null : (
-				<div className={styles.place}>
-					<Path path={place} />
-				</div>
-			)}
-		</div>
+		<ul className={styles.paths}>
+			{paths.map((path) => (
+				<li key={path}>
+					<Path path={path} />
+				</li>
+			))}
+		</ul>
 	);
 }
 
-/** A contract before and after its change. */
-export function Contract({ before, after }: { readonly before: string | null; readonly after: string | null }) {
+/** A small label above what it names. */
+export function Label({ children }: { readonly children: ReactNode }) {
+	return <h4 className={styles.label}>{children}</h4>;
+}
+
+/** The signature of an export before and after its change. */
+export function Signature({ before, after }: { readonly before: string | null; readonly after: string | null }) {
 	const { t } = useMessages(messages);
-	const lines: DiffLine[] = [];
-	if (before !== null) lines.push(...before.split("\n").map((text) => ({ sign: "-" as const, text })));
-	if (after !== null) lines.push(...after.split("\n").map((text) => ({ sign: "+" as const, text })));
 	return (
 		<>
-			<Code lines={lines} />
+			<Code lines={signatureLines(before, after)} />
 			{after === null ? <p className={styles.gone}>{t("removed")}</p> : null}
 		</>
 	);
 }
 
-/** Code with its changed lines marked: by a sign, by an element that says it, and by a colour. */
+/** Code that breaks after a bracket or a comma, and not in the middle of a name. */
+function CodeBreaks({ text }: { readonly text: string }) {
+	let at = 0;
+	return text.split(/(?<=[(<,{|])/).map((part) => {
+		at += part.length;
+		return (
+			<Fragment key={at}>
+				{at === part.length ? null : <wbr />}
+				{part}
+			</Fragment>
+		);
+	});
+}
+
+/** The text of a line, with the part that the other side lacks marked. */
+function Text({ line: { text, changed } }: { readonly line: DiffLine }) {
+	if (changed === undefined) return <CodeBreaks text={text} />;
+	const [start, end] = changed;
+	return (
+		<>
+			<CodeBreaks text={text.slice(0, start)} />
+			<span className={styles.changed}>
+				<CodeBreaks text={text.slice(start, end)} />
+			</span>
+			<CodeBreaks text={text.slice(end)} />
+		</>
+	);
+}
+
+/** Code with its changed lines marked: by a sign, by an element that says it, and by a colour. Long code scrolls. */
 export function Code({ lines }: { readonly lines: readonly DiffLine[] }) {
 	let at = 0;
 	return (
-		<pre className={styles.code}>
+		// biome-ignore lint/a11y/noNoninteractiveTabindex: a box that scrolls must take the focus, for the keyboard.
+		<pre className={styles.code} tabIndex={0}>
 			{lines.map((line) => {
 				at += line.text.length + 1;
 				if (line.sign === "-")
 					return (
 						<del className={styles.line} data-sign="-" key={at}>
-							{line.text}
+							<Text line={line} />
 						</del>
 					);
 				if (line.sign === "+")
 					return (
 						<ins className={styles.line} data-sign="+" key={at}>
-							{line.text}
+							<Text line={line} />
 						</ins>
 					);
 				return (
@@ -122,5 +164,39 @@ export function Code({ lines }: { readonly lines: readonly DiffLine[] }) {
 				);
 			})}
 		</pre>
+	);
+}
+
+/** Content behind a button that says what it shows. */
+export function Reveal({
+	show,
+	hide,
+	children,
+	first = false,
+}: {
+	readonly show: string;
+	readonly hide: string;
+	readonly children: ReactNode;
+	/** Whether it starts open. */
+	readonly first?: boolean;
+}) {
+	const [open, setOpen] = useState(first);
+	const id = useId();
+	return (
+		<div className={styles.reveal}>
+			<Button
+				aria-controls={id}
+				aria-expanded={open}
+				density="compact"
+				hierarchy="tertiary"
+				onClick={() => setOpen(!open)}
+				type="button"
+			>
+				{open ? hide : show}
+			</Button>
+			<div className={styles.revealed} hidden={!open} id={id}>
+				{children}
+			</div>
+		</div>
 	);
 }

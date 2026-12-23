@@ -1,24 +1,22 @@
-// One session's strip: its letter, its name and what it does, the counts of its claim and reach, and a cell for each
-// package. A press opens the paths.
+// One session's strip: its letter, its name, what it does now, and how much it changed and affects. A press opens the
+// packages and the paths.
 
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import { useLinks, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useId, useState } from "react";
 import { messages } from "../messages.ts";
-import { type Doing, doingOf } from "../model/arrange.ts";
-import type { CrossingView, Strip } from "../model/schemas.ts";
+import { type Doing, doingOf, flowOf, type Merge, packageNames } from "../model/arrange.ts";
+import type { Board, Strip } from "../model/schemas.ts";
 import styles from "./commons.module.css";
-import { markOf, Path } from "./parts.tsx";
+import { Label, markOf, Paths } from "./parts.tsx";
 
 export function StripRow({
 	strip,
-	crossings,
-	packages,
+	board,
 	current,
 }: {
 	readonly strip: Strip;
-	readonly crossings: readonly CrossingView[];
-	readonly packages: readonly string[];
+	readonly board: Board;
 	/** Whether it is the session around the board. */
 	readonly current: boolean;
 }) {
@@ -28,8 +26,10 @@ export function StripRow({
 	const id = useId();
 	const { who } = strip;
 	const hidden = who.name === null;
+	const { from, to } = flowOf(strip, board.packages);
 	return (
 		<article
+			aria-label={`${who.letter}, ${who.name ?? t("privateSession")}`}
 			className={styles.strip}
 			data-commons-strip={who.letter}
 			data-current={current ? "" : undefined}
@@ -46,27 +46,33 @@ export function StripRow({
 					<b>{who.letter}</b>
 				</span>
 				<span className={styles.main}>
-					<span className={styles.stripName}>{who.name ?? t("privateSession")}</span>
-					{who.person === null ? null : <span className={styles.person}>{who.person}</span>}
-					<DoingLine doing={doingOf(strip, crossings)} />
-				</span>
-				<span className={styles.counts}>
-					<span>
-						<b>{strip.claimCount}</b> {t("claimUnit")}
+					<span className={styles.stripTop}>
+						<span className={styles.stripName}>{who.name ?? t("privateSession")}</span>
+						<span className={styles.muted}>
+							{[who.person, current ? t("thisSession") : null].filter((one) => one !== null).join(", ")}
+						</span>
 					</span>
-					<span>
-						<b>{strip.reachCount}</b> {t("reachUnit")}
+					<DoingLine doing={doingOf(strip, board, Date.now())} />
+					<span className={styles.facts}>
+						<span>{t("changedCount", strip.claimCount)}</span>
+						{strip.reachCount === 0 ? null : <span>{t("affectedCount", strip.reachCount)}</span>}
+						{from.length === 0 ? null : (
+							<span className={styles.flow}>
+								{from.join(", ")}
+								{to.length === 0 ? "" : ` → ${to.join(", ")}`}
+							</span>
+						)}
 					</span>
 				</span>
-				<Cells packages={packages} strip={strip} />
 			</button>
 			<div className={styles.stripDetail} hidden={!open} id={id}>
 				{hidden ? (
 					<p className={styles.quiet}>{t("hiddenPaths")}</p>
 				) : (
 					<>
-						<Paths count={strip.claimCount} paths={strip.claim} title={t("claim")} />
-						<Paths count={strip.reachCount} paths={strip.reach} title={t("reach")} />
+						<Files count={strip.claimCount} paths={strip.claim} title={t("changedFiles")} />
+						<Files count={strip.reachCount} paths={strip.reach} title={t("affectedFiles")} />
+						<Packages packages={board.packages} strip={strip} />
 						{current ? null : (
 							<a
 								className={styles.link}
@@ -82,75 +88,109 @@ export function StripRow({
 	);
 }
 
-function DoingLine({ doing }: { readonly doing: Doing }) {
+/** Where a session stands with its merge, in words. */
+export function useMergeText(): (merge: Merge) => string {
 	const { t } = useMessages(messages);
-	switch (doing.kind) {
-		case "works":
-			return <span className={styles.doing}>{t("doingWorks")}</span>;
-		case "changed":
-			return <span className={styles.doing}>{t("doingChanged", doing.exports.join(", "))}</span>;
-		case "changer":
-			return (
-				<span className={styles.doing} data-tone="warn">
-					{t("doingChanger")}
-				</span>
-			);
-		case "lands":
-			return (
-				<span className={styles.doing} data-tone="ok">
-					{t("doingLands", doing.order)}
-				</span>
-			);
-		case "consumer": {
-			const { state, file } = doing.crossing;
-			const name = file === null ? t("hiddenFile") : (file.split("/").at(-1) ?? file);
-			return (
-				<span className={styles.doing} data-tone="warn">
-					{state.kind === "held"
-						? t("doingHeld", name)
-						: state.kind === "asked"
-							? t("doingAsked", state.person)
-							: state.kind === "adopting"
-								? t("doingAdopting")
-								: state.kind === "proceeded"
-									? t("doingProceeded")
-									: t("doingOpen", name)}
-				</span>
-			);
+	return (merge) => {
+		switch (merge.kind) {
+			case "ready":
+				return t("mergeReady");
+			case "first":
+				return t("mergeFirst");
+			case "after":
+				return t("mergeAfter", merge.letters.join(", "));
+			case "together":
+				return t("mergeTogether");
 		}
-	}
+	};
 }
 
-/** A cell for each package: solid for the claim, dashed for the reach, outlined where a crossing is. */
-function Cells({ strip, packages }: { readonly strip: Strip; readonly packages: readonly string[] }) {
-	const { t } = useMessages(messages);
-	const named = (kind: "claim" | "reach") => packages.filter((_, index) => strip.cells[index] === kind).join(", ");
-	const crossing = strip.crossingCells.map((index) => packages[index]).join(", ");
-	const words = [
-		named("claim") === "" ? undefined : t("cellsClaim", named("claim")),
-		named("reach") === "" ? undefined : t("cellsReach", named("reach")),
-		crossing === "" ? undefined : t("cellsCrossing", crossing),
-	].filter((one) => one !== undefined);
-	return (
-		<span
-			aria-label={
-				strip.who.name === null ? t("hiddenPaths") : words.length === 0 ? t("cellsNone") : words.join(". ")
+const nameOf = (file: string): string => file.split("/").at(-1) ?? file;
+
+function DoingLine({ doing }: { readonly doing: Doing }) {
+	const { t, locale } = useMessages(messages);
+	const mergeText = useMergeText();
+	const [text, tone] = ((): readonly [string, ("wait" | "ok")?] => {
+		switch (doing.kind) {
+			case "works":
+				return [t("doingWorks")];
+			case "idle":
+				return [t("doingIdle", ago(doing.at, locale))];
+			case "changed":
+				return [t("doingChanged", doing.exports.join(", "))];
+			case "changer":
+				return [t("doingChanger", doing.letters.join(", "))];
+			case "merge":
+				return [mergeText(doing.merge), "ok"];
+			case "consumer": {
+				const { state, files, apart, landed } = doing.crossing;
+				switch (state.kind) {
+					case "held":
+						return [t("doingHeld", nameOf(state.file)), "wait"];
+					case "asked":
+						return [t("doingAsked", state.person), "wait"];
+					case "adopting":
+						return [apart && !landed ? t("stateAdoptingApart") : t("doingAdopting")];
+					case "proceeded":
+						return [t("doingProceeded")];
+					default:
+						return [files[0] === undefined ? t("doingOpenHidden") : t("doingOpen", nameOf(files[0]))];
+				}
 			}
-			className={styles.cells}
-			role="img"
-		>
-			{packages.map((path, index) => (
-				<i
-					data-cell={strip.cells[index]}
-					data-crossing={strip.crossingCells.includes(index) ? "" : undefined}
-					key={path}
-				/>
-			))}
+		}
+	})();
+	return (
+		<span className={styles.doing} data-tone={tone}>
+			{text}
 		</span>
 	);
 }
 
-function Paths({
+const UNITS = [
+	["day", 86_400_000],
+	["hour", 3_600_000],
+	["minute", 60_000],
+] as const;
+
+/** How long ago `at` was: "2 hours ago". */
+function ago(at: number, locale: string | undefined): string {
+	const ms = Date.now() - at;
+	const [unit, size] = UNITS.find(([, one]) => ms >= one) ?? UNITS[2];
+	return new Intl.RelativeTimeFormat(locale).format(-Math.round(ms / size), unit);
+}
+
+/** Each package that the session changed, affects or has a crossing in: a cell and its full name. */
+function Packages({ strip, packages }: { readonly strip: Strip; readonly packages: readonly string[] }) {
+	const { t } = useMessages(messages);
+	const names = packageNames(packages);
+	const rows = packages.flatMap((path, index) => {
+		const cell = strip.cells[index] ?? "none";
+		const crossing = strip.crossingCells.includes(index);
+		return cell === "none" && !crossing ? [] : [{ path, name: names[index] ?? path, cell, crossing }];
+	});
+	if (rows.length === 0) return null;
+	return (
+		<section>
+			<Label>{t("packages")}</Label>
+			<ul className={styles.cells}>
+				{rows.map(({ path, name, cell, crossing }) => {
+					const words = [
+						...(cell === "none" ? [] : [t(cell === "claim" ? "packageClaim" : "packageReach")]),
+						...(crossing ? [t("packageCrossing")] : []),
+					];
+					return (
+						<li key={path} title={path}>
+							<i aria-hidden="true" data-cell={cell} data-crossing={crossing ? "" : undefined} />
+							<span>{name}</span> <span className={styles.muted}>{words.join(", ")}</span>
+						</li>
+					);
+				})}
+			</ul>
+		</section>
+	);
+}
+
+function Files({
 	title,
 	paths,
 	count,
@@ -163,14 +203,8 @@ function Paths({
 	if (count === 0) return null;
 	return (
 		<section>
-			<h4 className={styles.pathsTitle}>{title}</h4>
-			<ul className={styles.paths}>
-				{paths.map((path) => (
-					<li key={path}>
-						<Path path={path} />
-					</li>
-				))}
-			</ul>
+			<Label>{title}</Label>
+			<Paths paths={paths} />
 			{count > paths.length ? <p className={styles.quiet}>{t("moreFiles", count - paths.length)}</p> : null}
 		</section>
 	);

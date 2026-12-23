@@ -11,10 +11,10 @@ export type CommonsHold =
 	/** No Commons at the session, or none that the reader sees. */
 	| { readonly kind: "none" }
 	| { readonly kind: "failed"; readonly error: string }
-	| {
-			readonly kind: "ready";
-			readonly held: Extract<Hold<typeof BoardKind.contract, typeof READ>, { kind: "ready" }>["held"];
-	  };
+	| { readonly kind: "ready"; readonly held: CommonsHeld };
+
+/** The Commons that a part of the page holds: its board, and what the reader may do. */
+export type CommonsHeld = Extract<Hold<typeof BoardKind.contract, typeof READ>, { kind: "ready" }>["held"];
 
 export function useCommons(session: SessionId): CommonsHold {
 	const workspace: WorkspaceId = session;

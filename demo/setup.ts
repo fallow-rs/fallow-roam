@@ -9,9 +9,11 @@ import { fileURLToPath } from "node:url";
 const HARBOURLINE = fileURLToPath(new URL("./harbourline/", import.meta.url));
 const STANDIN = fileURLToPath(new URL("./fallow-standin/fallow.mjs", import.meta.url));
 
-/** Copies harbourline to `folder`, lets `prepare` add to it, and commits it on `main`. */
-export function prepareRepository(folder: string, prepare?: (folder: string) => void): void {
-	cpSync(HARBOURLINE, folder, { recursive: true });
+/**
+ * Copies harbourline to `folder`, or to the folder `inside` of it, lets `prepare` add to it, and commits it on `main`.
+ */
+export function prepareRepository(folder: string, prepare?: (folder: string) => void, inside = ""): void {
+	cpSync(HARBOURLINE, join(folder, inside), { recursive: true });
 	prepare?.(folder);
 	const git = (...args: string[]) =>
 		execFileSync("git", args, {

@@ -27,6 +27,9 @@ export function strip(letter: string, more: Partial<Strip> = {}): Strip {
 		bay: "working",
 		order: null,
 		changed: [],
+		after: [],
+		together: false,
+		lastAt: 1,
 		...more,
 	};
 }
@@ -41,7 +44,7 @@ export function crossing(
 		id: `${changer}-${consumer}`,
 		changer: who(changer),
 		consumer: who(consumer),
-		file: DIALOG,
+		files: [DIALOG],
 		export: "quoteRefund",
 		changedFile: "packages/payments/src/refund.ts",
 		line: 7,
@@ -49,6 +52,10 @@ export function crossing(
 		after: "function quoteRefund(booking: Booking, legs: LegId[]): Quote",
 		others: ["apps/api/src/routes/refunds.ts"],
 		othersCount: 3,
+		apart: false,
+		landed: false,
+		undone: false,
+		together: false,
 		state,
 		since: 1,
 		stale: false,
@@ -67,6 +74,7 @@ export function boardWith({
 	return {
 		status: { run, ranAt: Date.UTC(2026, 0, 5, 9, 30), running: false, dirtySince: null, ...status },
 		gate: "ask",
+		base: "main",
 		packages: ["apps/web", "packages/payments"],
 		strips: [],
 		crossings: [],

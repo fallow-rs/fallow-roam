@@ -70,7 +70,7 @@ describe("a Private consumer on the board", () => {
 	it("can't be found from the reach of the change and the other files of the crossing", () => {
 		const board = boardOf(privateConsumer(), SETTINGS);
 		assert.equal(board.crossings.length, 1);
-		assert.equal(board.crossings[0]!.file, null);
+		assert.deepEqual(board.crossings[0]!.files, []);
 		assert.notDeepEqual(difference(board), [SECRET]);
 	});
 
@@ -111,7 +111,12 @@ describe("a session that becomes Private later", () => {
 	const crossed = () => {
 		const store = delta(claimed(claimed(EMPTY_STORE, "sa", CHANGE.file, 1), "sb", SECRET, 2), [CHANGE]);
 		const id = Object.keys(store.crossings)[0]!;
-		const held = crossingEvent(store, id, { kind: "hold", conversation: "CONVERSATION-sb", request: "REQUEST-1" });
+		const held = crossingEvent(store, id, {
+			kind: "hold",
+			conversation: "CONVERSATION-sb",
+			request: "REQUEST-1",
+			file: SECRET,
+		});
 		const asked = crossingEvent(held, id, {
 			kind: "answer",
 			choice: "ask",
@@ -143,9 +148,15 @@ describe("a session that becomes Private later", () => {
 		assert.match(JSON.stringify(boardOf(crossed().asked, SETTINGS).crossings[0]!.state), /PERSON-sa/);
 	});
 
-	it("never gives a request or a conversation to the board", () => {
+	it("never gives a conversation to the board, and a request of a public session only", () => {
+		const { held, asked } = crossed();
 		for (const store of Object.values(crossed()))
-			assert.doesNotMatch(JSON.stringify(boardOf(store, SETTINGS)), /REQUEST-|CONVERSATION-/);
+			assert.doesNotMatch(JSON.stringify(boardOf(store, SETTINGS)), /CONVERSATION-/);
+		// The board leads to the card: who may see it is Roam's own check.
+		assert.match(JSON.stringify(boardOf(held, SETTINGS)), /REQUEST-1/);
+		assert.match(JSON.stringify(boardOf(asked, SETTINGS)), /REQUEST-2/);
+		assert.doesNotMatch(JSON.stringify(boardOf(hide(held, "sb"), SETTINGS)), /REQUEST-/, "a card of B");
+		assert.doesNotMatch(JSON.stringify(boardOf(hide(asked, "sa"), SETTINGS)), /REQUEST-/, "a question to A");
 	});
 });
 

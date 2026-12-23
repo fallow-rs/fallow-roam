@@ -203,7 +203,7 @@ describe("the other readers", () => {
 
 describe("the commands", () => {
 	it("never reads a file name as a flag", () => {
-		assert.deepEqual(COMMANDS.guard(["--config=evil.json", "src/a.ts"]), [
+		assert.deepEqual(COMMANDS.guard("fallow", ["--config=evil.json", "src/a.ts"]), [
 			"fallow",
 			"guard",
 			"./--config=evil.json",

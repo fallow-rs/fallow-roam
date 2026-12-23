@@ -65,7 +65,7 @@ function brief(base) {
 	let changedFiles;
 	try {
 		changedFiles = [
-			...git("diff", "--name-only", base).split("\n"),
+			...git("diff", "--name-only", "--relative", base).split("\n"),
 			...git("ls-files", "--others", "--exclude-standard").split("\n"),
 		].filter((line) => line !== "");
 	} catch {

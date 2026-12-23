@@ -4,8 +4,8 @@
 /** `path` resolved against `folder` and made relative to `root`; `undefined` outside the root. */
 export function repoPath(root: string, folder: string, path: string): string | undefined {
 	if (path === "") return undefined;
-	const full = normalize(isFull(path) ? path : `${folder}/${path}`);
-	const base = normalize(root);
+	const full = real(normalize(isFull(path) ? path : `${folder}/${path}`));
+	const base = real(normalize(root));
 	if (full === base) return undefined;
 	const prefix = base.endsWith("/") ? base : `${base}/`;
 	return full.startsWith(prefix) ? full.slice(prefix.length) : undefined;
@@ -17,13 +17,13 @@ export function rootOf<R extends { readonly machine: string; readonly root: stri
 	machine: string,
 	folder: string,
 ): R | undefined {
-	const at = normalize(folder);
+	const at = real(normalize(folder));
 	let best: R | undefined;
 	for (const one of roots) {
 		if (one.machine !== machine) continue;
-		const base = normalize(one.root);
+		const base = real(normalize(one.root));
 		if (at !== base && !at.startsWith(base.endsWith("/") ? base : `${base}/`)) continue;
-		if (best === undefined || base.length > normalize(best.root).length) best = one;
+		if (best === undefined || base.length > real(normalize(best.root)).length) best = one;
 	}
 	return best;
 }
@@ -35,6 +35,11 @@ export function rootKey(machine: string, root: string): string {
 
 function isFull(path: string): boolean {
 	return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
+}
+
+/** `/tmp`, `/var` and `/etc` of a Mac are links to `/private`. Git gives the real path, and an agent can use the other. */
+function real(path: string): string {
+	return path.replace(/^\/private(?=\/(?:tmp|var|etc)(?:\/|$))/, "");
 }
 
 /** `.` and `..` resolved, `\` as `/`, no double or trailing `/`. */

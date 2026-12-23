@@ -8,6 +8,8 @@
 // (docs/spikes.md, (d)): `readBrief` then answers `unsupported`, and the plugin raises no crossing. The field decides,
 // never the version number.
 
+import { cutPair } from "../model/cut.ts";
+
 /** How an export changed. `incomplete`: Fallow cannot tell whether the contract changed; it never holds an edit. */
 export type ContractStatus = "changed" | "added" | "removed" | "incomplete";
 
@@ -43,7 +45,7 @@ export const CHANGES_MAX = 500;
 /** The most consumers one change keeps. Fallow gives all of them. */
 export const CONSUMERS_MAX = 2_000;
 
-/** The longest signature the plugin keeps. */
+/** The longest signature the plugin keeps. A longer one keeps the part that changed. */
 export const SIGNATURE_MAX = 2_000;
 
 /** Reads a review brief (the parsed JSON of `fallow audit --brief --format json`). */
@@ -86,8 +88,10 @@ function readChange(row: unknown, status: ContractStatus): { change: ContractCha
 	// Fallow leaves `consumers_in_diff` out when it is empty.
 	const inDiff = row.consumers_in_diff ?? [];
 	if (!Array.isArray(inDiff)) return undefined;
-	const before = signature(row.old_signature);
-	const after = signature(status === "changed" ? row.new_signature : row.signature);
+	const { before, after } = cutPair(
+		{ before: textOf(row.old_signature), after: textOf(status === "changed" ? row.new_signature : row.signature) },
+		SIGNATURE_MAX,
+	);
 	// A change that must show a side and has none is no shape this adapter knows.
 	if ((status === "changed" || status === "removed") && before === null) return undefined;
 	if ((status === "changed" || status === "added") && after === null) return undefined;
@@ -107,10 +111,7 @@ function readChange(row: unknown, status: ContractStatus): { change: ContractCha
 	};
 }
 
-function signature(value: unknown): string | null {
-	if (typeof value !== "string") return null;
-	return value.length <= SIGNATURE_MAX ? value : `${value.slice(0, SIGNATURE_MAX - 1)}…`;
-}
+const textOf = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
 /** The workspaces of a project (`fallow project workspaces --format json`): each path relative to the root. */
 export function readWorkspaces(json: unknown): readonly string[] {
