@@ -322,6 +322,23 @@ describe("the board", () => {
 		);
 	});
 
+	it("orders sessions that wait for each other by letter, and before a session that only waits for them", () => {
+		const own = (session: string) => session;
+		const both = [
+			["B", "C"],
+			["C", "B"],
+		] as const;
+		assert.deepEqual(landingOrder(both, own), ["B", "C"]);
+		assert.deepEqual(landingOrder([...both, ["C", "A"]], own), ["B", "C", "A"]);
+		assert.deepEqual(landingOrder([["D", "C"], ...both, ["C", "A"]], own), ["D", "B", "C", "A"]);
+		assert.deepEqual(landingOrder([...both, ["B", "A"]], own), ["B", "C", "A"], "B merges together with C");
+		const first = [
+			["D", "E"],
+			["E", "D"],
+		] as const;
+		assert.deepEqual(landingOrder([...both, ...first, ["E", "C"], ["B", "A"]], own), ["D", "E", "B", "C", "A"]);
+	});
+
 	it("hides a Private session's name, paths and code", () => {
 		let store = claimed(EMPTY_STORE, "sa", CHANGE.file, 1, { private: true });
 		store = claimed(store, "sb", "apps/web/src/account/refund-dialog.tsx", 2);

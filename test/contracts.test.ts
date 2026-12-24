@@ -187,6 +187,36 @@ describe("the support of each side", () => {
 		assert.equal(only(store).stale, true);
 	});
 
+	it("is stale until a run of the root of the change is good, whatever another root does", () => {
+		const failed = fails(healthy(crossed()), "failed", ROOT);
+		const other = delta(failed, [], 50, OTHER);
+		assert.equal(only(other).stale, true, "the good run was in another repository");
+		assert.equal(only(delta(other, [V1], 60)).stale, false);
+		assert.equal(only(fails(delta(failed, [V1], 60), "failed", OTHER)).stale, false, "the other root failed");
+	});
+
+	it("is stale when the gate finds it after a failed run", () => {
+		const elsewhere = claimed(claimed(EMPTY_STORE, "sa", V1.file, 1), "sb", "notes.md", 2);
+		const failed = fails(delta(elsewhere, [V1], 10), "failed", ROOT);
+		assert.deepEqual(failed.crossings, {});
+		assert.equal(only(reports(failed, failed, { kind: "tell" })).stale, true);
+	});
+
+	it("is not stale when a good run finds that the change was taken back", () => {
+		const followed = claimed(reports(crossed(), crossed(), { kind: "tell" }), "sb", DIALOG, 31);
+		const back = delta(fails(followed, "failed", ROOT), [], 50);
+		assert.deepEqual([only(back).undone, only(back).stale], [true, false]);
+		const again = delta(fails(back, "failed", ROOT), [], 60);
+		assert.deepEqual([only(again).undone, only(again).stale], [true, false]);
+	});
+
+	it("is not stale when the session of the change goes on in a work tree that has no run yet", () => {
+		const followed = claimed(reports(crossed(), crossed(), { kind: "tell" }), "sb", DIALOG, 31);
+		const back = claimed(delta(followed, [], 50), "sa", "notes.md", 55, "c", OTHER);
+		const moved = delta(back, [], 60);
+		assert.deepEqual([only(moved).undone, only(moved).stale], [true, false], "no run failed");
+	});
+
 	it("looks at the root of the call and at the root of the change", () => {
 		const tree = "/work/tree";
 		const inTree = (store: Store) => {

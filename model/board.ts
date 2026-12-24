@@ -324,7 +324,10 @@ function statusOf(shown: readonly Root[], hidden: readonly Root[]): Board["statu
 	};
 }
 
-/** Sessions in an order where each changer lands before its consumers; ties by letter. A cycle ends in letter order. */
+/**
+ * Sessions in an order where each changer lands before its consumers; ties by letter. The sessions of a cycle merge
+ * together: they are in letter order, and a session that only waits for one of them comes after all of them.
+ */
 export function landingOrder(
 	edges: readonly (readonly [string, string])[],
 	letter: (session: string) => string,
@@ -332,11 +335,15 @@ export function landingOrder(
 	const nodes = [...new Set(edges.flat())].sort((a, b) => order(letter(a), letter(b)));
 	const incoming = new Map(nodes.map((node) => [node, 0]));
 	for (const [, to] of edges) incoming.set(to, (incoming.get(to) ?? 0) + 1);
+	const before = reachable(edges);
 	const out: string[] = [];
 	const left = new Set(nodes);
 	while (left.size > 0) {
-		const ready = [...left].filter((node) => (incoming.get(node) ?? 0) === 0);
-		const next = ready.length > 0 ? ready[0]! : [...left][0]!;
+		// Each session that it still waits for, also through others, waits for it too. There is always one.
+		const free = (node: string) => [...left].every((from) => !before(from, node) || before(node, from));
+		const ready = [...left].filter(free);
+		// A session that waits for nobody goes before a cycle.
+		const next = ready.find((node) => incoming.get(node) === 0) ?? ready[0]!;
 		out.push(next);
 		left.delete(next);
 		for (const [from, to] of edges) if (from === next) incoming.set(to, (incoming.get(to) ?? 1) - 1);
