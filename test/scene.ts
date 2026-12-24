@@ -243,6 +243,19 @@ export class Scene {
 		});
 	}
 
+	/** The call that starts a subagent, which follows `script`. With `wait` the call ends when the subagent is done. */
+	async subagent(script: readonly string[], { wait }: { readonly wait: boolean }): Promise<string> {
+		const provider = await testModelProvider(
+			this.t,
+			{ workspace: this.home, by: this.owner, script, name: "Model subagent" },
+			context,
+		);
+		const spawn = { name: "helper", task: "Go.", wait, model: { provider, model: "faux-1", thinking: "off" } };
+		return callAnswer("codemode", {
+			code: `return await tools.pi__subagents__tools__spawn(${JSON.stringify(spawn)});`,
+		});
+	}
+
 	/** Sends `text` to the session's main conversation. */
 	async send(session: SessionId, text = "Go.", who?: Who): Promise<void> {
 		await this.as(async (ctx) => {
@@ -429,11 +442,20 @@ export const EDIT_DIALOG_NEW = callAnswer("edit", {
 	],
 });
 
+/** A subagent of session B edits the route on the old contract. */
+export const EDIT_ROUTE_OLD = callAnswer("edit", {
+	path: "apps/api/src/routes/refunds.ts",
+	edits: [{ oldText: "status: 200", newText: "status: 201" }],
+});
+
 /** The file whose contract session A changes. */
 export const REFUND = "packages/payments/src/refund.ts";
 
 /** The file that session B edits: it uses `quoteRefund`. */
 export const DIALOG = "apps/web/src/account/refund-dialog.tsx";
+
+/** The file that the subagent of session B edits: it uses `quoteRefund` too. */
+export const ROUTE = "apps/api/src/routes/refunds.ts";
 
 export function dialog(scene: Scene, folder: string = scene.folder): string {
 	return readFileSync(join(folder, DIALOG), "utf8");

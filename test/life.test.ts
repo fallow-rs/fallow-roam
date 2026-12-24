@@ -7,7 +7,16 @@ import { boardOf, indexOf } from "../model/board.ts";
 import { briefFor, decide, lateNews, noteFor } from "../model/gate.ts";
 import { rootKey } from "../model/paths.ts";
 import { DEFAULT_SETTINGS, EMPTY_STORE, type Store } from "../model/schemas.ts";
-import { type Claim, claim, crossingEvent, type GitView, measuredFrom, ran, started } from "../model/store.ts";
+import {
+	type Claim,
+	claim,
+	crossingEvent,
+	ensureCrossing,
+	type GitView,
+	measuredFrom,
+	ran,
+	started,
+} from "../model/store.ts";
 import { makerByText } from "../server.ts";
 
 const ROOT = "/work/a";
@@ -76,6 +85,20 @@ describe("one crossing for one change", () => {
 		assert.equal(only(store).state.kind, "adopting");
 		store = claimed(store, "sb", PAGE, 22);
 		assert.equal(only(store).state.kind, "aligned");
+	});
+
+	it("is not aligned any more while the gate holds an edit of another file", () => {
+		const aligned = claimed(told(crossed()), "sb", DIALOG, 21);
+		assert.equal(only(aligned).state.kind, "aligned");
+		const decision = decide(index(aligned), call(PAGE, "subagent"));
+		assert.ok(decision.kind === "hold");
+		const { key: change, contract } = decision.entry;
+		const consumer = { session: "sb", name: "sb", private: false, person: null, machine: "m1", root: ROOT };
+		const held = ensureCrossing(aligned, { changer: "sa", consumer, file: PAGE, change, contract }, 22);
+		assert.equal(held.row?.state.kind, "adopting");
+		assert.ok(boardOf(held.store, DEFAULT_SETTINGS).strips.every((strip) => strip.bay === "crossing"));
+		const followed = claimed(told(held.store, "subagent"), "sb", PAGE, 23, { conversation: "subagent" });
+		assert.equal(only(followed).state.kind, "aligned");
 	});
 
 	it("holds a subagent that was told nothing, and does not count its edit", () => {

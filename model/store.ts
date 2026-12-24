@@ -334,6 +334,7 @@ function takenBack(before: Store, changes: readonly Change[], now: Store, key: s
 						calls: [],
 						state: { kind: "open" as const },
 						since: at,
+						stale: false,
 					},
 				],
 			];
@@ -362,6 +363,12 @@ function tidy(store: Store, at: number): Store {
 
 function rootOfCrossing(store: Store, row: CrossingRow): string | null {
 	return store.sessions[row.changer]?.root ?? null;
+}
+
+/** Whether the changes of session `changer` are from an earlier run: the last run of its root did not succeed. */
+function isStale(store: Store, changer: string): boolean {
+	const status = store.roots[store.sessions[changer]?.root ?? ""]?.status.kind ?? "idle";
+	return status !== "ok" && status !== "idle";
 }
 
 /**
@@ -448,7 +455,8 @@ export function crossingsOf(store: Store, at: number): Store["crossings"] {
 			}
 	// The contract that a consumer followed and that was taken back: it stays until the consumer or a person is done.
 	for (const [id, row] of Object.entries(store.crossings))
-		if (row.undone && !(id in next) && unsettled(row.state)) next[id] = row;
+		if (row.undone && !(id in next) && unsettled(row.state))
+			next[id] = { ...row, stale: isStale(store, row.changer) };
 	return next;
 }
 
@@ -505,7 +513,7 @@ function rowOf(
 		told: kept?.told ?? [],
 		calls: kept?.calls ?? [],
 		since: kept?.since ?? at,
-		stale: false,
+		stale: isStale(store, changer),
 	};
 	return withFiles(row, row.files, at);
 }
@@ -572,7 +580,7 @@ export function ensureCrossing(
 		const { changedFile: file, export: exported, before, after } = existing;
 		if (!seen({ file, export: exported, before, after })) return { store, row: undefined };
 		if (args.file in existing.files) return { store, row: existing };
-		const row = { ...existing, files: { ...existing.files, [args.file]: "waits" as const } };
+		const row = withFiles(existing, { ...existing.files, [args.file]: "waits" }, at);
 		return { store: withRow(store, row), row };
 	}
 	const here = store.roots[rootKey(args.consumer.machine, args.consumer.root)];

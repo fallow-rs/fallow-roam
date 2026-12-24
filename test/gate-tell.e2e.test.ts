@@ -3,7 +3,17 @@
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
 import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
-import { changeContract, DIALOG, dialog, EDIT_DIALOG_NEW, EDIT_DIALOG_OLD, Scene, toolResults } from "./scene.ts";
+import {
+	changeContract,
+	DIALOG,
+	dialog,
+	EDIT_DIALOG_NEW,
+	EDIT_DIALOG_OLD,
+	EDIT_ROUTE_OLD,
+	ROUTE,
+	Scene,
+	toolResults,
+} from "./scene.ts";
 
 let scene: Scene | undefined;
 
@@ -44,6 +54,25 @@ it("tell: the gate tells the agent the new contract one time, then the edit goes
 		"A lands before B",
 	);
 	assert.deepEqual(scene.changedFiles(), [DIALOG, "packages/payments/src/refund.ts"], "nothing else is written");
+});
+
+it("tell: a subagent that is told about another file and leaves it keeps the sessions out of Ready to merge", async () => {
+	scene = await Scene.start({ gate: "tell" });
+	await changeContract(scene);
+	const spawn = await scene.subagent([EDIT_ROUTE_OLD, "I leave it."], { wait: true });
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, EDIT_DIALOG_NEW, "First.", spawn, "Done."]);
+	await scene.send(b);
+	await scene.said(b, "First.");
+	await scene.boardWhen((now) => now.strips.every((strip) => strip.bay === "clear"), "both ready to merge");
+	await scene.send(b, "Now the route.");
+	await scene.said(b, "Done.");
+	const board = await scene.boardWhen((now) => now.crossings[0]?.files.includes(ROUTE) === true, "the held file");
+	assert.match(scene.read(ROUTE), /status: 200/, "the route still has the old contract");
+	assert.equal(board.crossings[0]!.state.kind, "adopting");
+	assert.deepEqual(
+		board.strips.map((strip) => strip.bay),
+		["crossing", "crossing"],
+	);
 });
 
 it("holds the first edit of a session in a second work tree of the repository", async () => {
