@@ -65,6 +65,9 @@ export type SceneOptions = {
 /** Who each step acts as, when it is not the owner. */
 type Who = PagePerson | undefined;
 
+/** The main conversation or the helper that it started. */
+type Speaker = "agent" | "subagent";
+
 export type SessionOptions = {
 	readonly private?: boolean;
 	/** Where it works; left out: the project's folder. */
@@ -285,15 +288,32 @@ export class Scene {
 		return newPerson(this.t, { name, in: [this.home] }, context);
 	}
 
-	/** Waits until the session's agent said `text`. */
-	async said(session: SessionId, text: string): Promise<ConversationView> {
+	/** Wait until the selected conversation contains `text`. */
+	async said(session: SessionId, text: string, speaker: Speaker = "agent"): Promise<ConversationView> {
+		const seen = (view: ConversationView) =>
+			view.entries.some((entry) => entry.kind === "pi.assistant" && textOf(entry) === text);
+		return this.#viewWhen(session, speaker, seen, `"${text}"`);
+	}
+
+	/** Wait until the gate holds a call in the selected conversation. */
+	async onHold(session: SessionId, speaker: Speaker): Promise<void> {
+		const sleeps = ({ docs }: ConversationView) => {
+			const { tools = [] } = (docs["pi.live"] ?? {}) as { tools?: { status: string }[] };
+			return tools.some(({ status }) => status === "sleeping");
+		};
+		await this.#viewWhen(session, speaker, sleeps, `a call of the ${speaker} on hold`);
+	}
+
+	async #viewWhen(
+		session: SessionId,
+		speaker: Speaker,
+		test: (view: ConversationView) => boolean,
+		what: string,
+	): Promise<ConversationView> {
 		return this.as(async (ctx) => {
-			const read = withTicks(await this.mainOf(session, ctx), "read")!;
-			const seen = (view: unknown) =>
-				(view as ConversationView | null)?.entries.some(
-					(entry) => entry.kind === "pi.assistant" && textOf(entry) === text,
-				) ?? false;
-			return (await until(read.view, seen, within(`"${text}"`, ctx))) as ConversationView;
+			const feed = speaker === "agent" ? this.mainOf(session, ctx) : this.#subagentOf(session, ctx);
+			const seen = (view: unknown) => view !== null && test(view as ConversationView);
+			return (await until(withTicks(await feed, "read")!.view, seen, within(what, ctx))) as ConversationView;
 		});
 	}
 
@@ -310,6 +330,14 @@ export class Scene {
 
 	async configure(ctx: Ctx<PiRoamPrincipal>) {
 		return withTicks(await ctx.get(BoardKind.contract, { workspace: this.home, thing: this.board }), "configure")!;
+	}
+
+	/** How many requests of type `type` are open in the owner's Inbox. */
+	async openRequests(type: "crossing" | "ask"): Promise<number> {
+		return this.as(async (ctx) => {
+			const { rows } = await (await ctx.get(RequestInbox, {})).actionablePage({ limit: 20 }, ctx);
+			return rows.filter((row) => row.type === `fallow.commons.${type}`).length;
+		});
 	}
 
 	/** The first open request of type `type` in the owner's Inbox. */
@@ -341,11 +369,21 @@ export class Scene {
 		);
 	}
 
-	async mainKey(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
+	async #agentOf(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
 		const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
 		const [row] = (await until(things.list, (list) => list.rows.length > 0, within("the agent's row", ctx))).rows;
-		const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
+		return ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
+	}
+
+	async mainKey(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
+		const agent = await this.#agentOf(session, ctx);
 		return (await until(agent.main, (key) => key !== null, within("the main conversation", ctx)))!;
+	}
+
+	async #subagentOf(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {
+		const { subagents } = await this.#agentOf(session, ctx);
+		const [row] = (await until(subagents, (list) => list.rows.length > 0, within("the subagent", ctx))).rows;
+		return ctx.get(AgentConversation, { session, conversation: row!.conversation });
 	}
 
 	async mainOf(session: SessionId, ctx: Ctx<PiRoamPrincipal>) {

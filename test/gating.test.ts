@@ -1,6 +1,4 @@
-// The gate of one worker, with a server and a task that the test makes: an answer that fails or comes too late lets the
-// edit go and leaves nothing behind, a decision counts for the contract it was about, and a Private change asks its
-// owner only.
+// The gate of one session worker. Each conversation has its own calls and shares the same server.
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -8,10 +6,18 @@ import { BACKGROUND_CONTEXT, type JsonValue } from "@earendil-works/pi-roam/v1";
 import type { RequestSettledValue } from "@earendil-works/pi-roam/v1/worker";
 import type { Cross, CrossingInput } from "../contract.ts";
 import type { ContractChange } from "../fallow/contract-source.ts";
-import { beforeEdit, type Env, type GateApi, HOOK_MS, knowRoot, readNow } from "../gating.ts";
+import { afterFailure, beforeEdit, type Env, type GateApi, HOOK_MS, knowRoot, readNow } from "../gating.ts";
 import { indexOf } from "../model/board.ts";
+import { step } from "../model/crossing.ts";
 import { rootKey } from "../model/paths.ts";
-import { DEFAULT_SETTINGS, EMPTY_STORE, type GateIndex, type GateMode } from "../model/schemas.ts";
+import {
+	type CrossingState,
+	DEFAULT_SETTINGS,
+	EMPTY_STORE,
+	type GateIndex,
+	type GateMode,
+	type IndexCrossing,
+} from "../model/schemas.ts";
 import { claim, ran, started } from "../model/store.ts";
 
 const ROOT = "/work/a";
@@ -68,19 +74,39 @@ function indexWith(
 	return { ...index, roots: root === undefined ? index.roots : [root] };
 }
 
+/** Publish the first crossing and the conversations that received its contract. */
+function crossedIn(index: GateIndex, state: IndexCrossing["state"], told: string[] = []): GateIndex {
+	const { key, changer, export: exported, before, after } = index.changes[0]!;
+	const sides = { change: key, other: changer, files: [DIALOG], export: exported, before, after };
+	return { ...index, crossings: [{ role: "consumer", ...sides, state, told, untold: [] }] };
+}
+
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 type Reply = { readonly state: string } | null;
 
+/** A task keeps the first value of each memo. */
+const memosIn = (memos: Map<string, JsonValue>): Pick<GateApi, "keep" | "kept"> => ({
+	keep: async <T extends JsonValue>(name: string, candidate: T) => {
+		if (!memos.has(name)) memos.set(name, candidate);
+		return memos.get(name) as T;
+	},
+	kept: async <T extends JsonValue>(name: string) => memos.get(name) as T | undefined,
+});
+
+/** The server takes each event of an open crossing. */
+const takes = async ({ event }: Cross): Promise<Reply> => ({ state: event.kind === "hold" ? "held" : "adopting" });
+
 /** A worker with a held Commons. `cross`: how the server answers each event. */
 function worker(mode: GateMode, options: { hidden?: boolean; cross?: (cross: Cross) => Promise<Reply> } = {}) {
-	const { hidden = false, cross = async () => ({ state: "adopting" }) } = options;
+	const { hidden = false, cross = takes } = options;
 	const seen = {
 		index: indexWith(V1, mode, hidden),
 		events: [] as Cross[],
 		cards: [] as CrossingInput[],
 		withdrawn: [] as string[],
 		visits: 0,
+		now: 0,
 		folder: ROOT,
 		memos: new Map<string, JsonValue>(),
 		settled: undefined as RequestSettledValue | undefined,
@@ -104,8 +130,9 @@ function worker(mode: GateMode, options: { hidden?: boolean; cross?: (cross: Cro
 		who: () => ({ name: "B", private: false }),
 		person: () => null,
 		withdraw: async (request) => void seen.withdrawn.push(request),
+		isOpen: async (request) => seen.settled === undefined && !seen.withdrawn.includes(request),
 		told: new Map(),
-		asking: new Set(),
+		asking: new Map(),
 		roots: new Map(),
 		stumbles: new Map(),
 	};
@@ -113,18 +140,14 @@ function worker(mode: GateMode, options: { hidden?: boolean; cross?: (cross: Cro
 		conversation: "1",
 		location: async () => ({ machine: "m1", folder: seen.folder }),
 		raise: async (input) => {
-			seen.cards.push(input);
+			const id = seen.cards.push(input);
 			await seen.raise();
-			return { request: `card-${seen.cards.length}`, status: "open" };
+			return { request: `card-${id}`, status: "open" };
 		},
 		settled: async () => seen.settled,
 		person: async () => {},
-		now: () => Date.now(),
-		keep: async <T extends JsonValue>(name: string, candidate: T) => {
-			if (!seen.memos.has(name)) seen.memos.set(name, candidate);
-			return seen.memos.get(name) as T;
-		},
-		kept: async <T extends JsonValue>(name: string) => seen.memos.get(name) as T | undefined,
+		now: () => seen.now,
+		...memosIn(seen.memos),
 	};
 	const edit = async () => {
 		const at = performance.now();
@@ -138,6 +161,25 @@ function worker(mode: GateMode, options: { hidden?: boolean; cross?: (cross: Cro
 	};
 	const kinds = () => seen.events.map((one) => one.event.kind);
 	return { seen, env, api, edit, answered, kinds };
+}
+
+/** Another conversation shares the worker and the server. Each call keeps its own memos. */
+function peerOf({ env, api, seen }: ReturnType<typeof worker>, conversation = "2", path = DIALOG) {
+	const own: Mutable<GateApi> = {
+		...api,
+		conversation,
+		...memosIn(new Map()),
+	};
+	/** Advance the clock to the next check after each call. */
+	const edit = async () => {
+		const call = { ...CALL, id: `c${conversation}`, arguments: { ...CALL.arguments, path } };
+		const at = seen.now;
+		const answer = await beforeEdit(env, call, own, BACKGROUND_CONTEXT);
+		const slept = (answer?.sleep?.until ?? at) - at;
+		seen.now = Math.max(seen.now, at + slept);
+		return { answer, slept };
+	};
+	return { api: own, edit };
 }
 
 const failures: unknown[] = [];
@@ -181,6 +223,222 @@ describe("a held call that wakes when the gate can not look", () => {
 		const one = worker("ask");
 		one.env.commons = () => undefined;
 		assert.equal((await one.edit()).answer, undefined);
+	});
+});
+
+describe("conversations that use one contract", () => {
+	it("opens one card when two conversations start their edits together", async () => {
+		const one = worker("ask");
+		const other = peerOf(one);
+		const edits = await Promise.all([one.edit(), other.edit()]);
+		assert.equal(one.seen.cards.length, 1);
+		assert.equal(edits.filter(({ answer }) => answer?.sleep?.signals).length, 1);
+		assert.equal(edits.filter(({ answer }) => answer?.sleep?.until !== undefined).length, 1);
+	});
+
+	it("applies one decision for either first caller and each poll order", async () => {
+		for (const choice of ["adopt", "proceed"] as const) {
+			for (const first of ["main", "helper"]) {
+				for (const poll of ["before hold", "held", "before update", "after update"]) {
+					const one = worker("ask");
+					const other = peerOf(one);
+					const [owner, peer] = first === "main" ? [one, other] : [other, one];
+					const trace = `${choice}, ${first} first, poll ${poll}`;
+					assert.ok((await owner.edit()).answer?.sleep?.signals, trace);
+					const [{ conversation, event }] = one.seen.events;
+					assert.equal(event.kind, "hold");
+					const held = step({ kind: "open" }, { ...event, conversation, file: DIALOG });
+					const check = async (state: CrossingState) => {
+						one.seen.index = crossedIn(one.seen.index, state.kind);
+						const { answer } = await peer.edit();
+						assert.ok(answer?.sleep?.until, trace);
+					};
+					if (poll === "before hold") await check({ kind: "open" });
+					if (poll === "held") await check(held);
+					one.seen.settled = { status: "resolved", result: { choice } };
+					assert.equal((await owner.edit()).answer?.block !== undefined, choice === "adopt", trace);
+					const decision = one.seen.events[1]!.event;
+					assert.equal(decision.kind, "answer");
+					const next = step(held, { ...decision, at: one.seen.now });
+					if (poll === "before update") await check(held);
+					one.seen.index = crossedIn(one.seen.index, next.kind, [conversation]);
+					const { answer } = await peer.edit();
+					if (choice === "adopt") assert.match(answer?.block ?? "", /New contract: .*legs/, trace);
+					else assert.equal(answer, undefined, trace);
+					assert.equal(one.seen.cards.length, 1, trace);
+				}
+			}
+		}
+	});
+
+	it("keeps the card open if the hold reaches the server late", async () => {
+		const one = worker("ask");
+		const peer = peerOf(one);
+		one.seen.index = crossedIn(one.seen.index, "open");
+		await one.edit();
+		for (let look = 0; look < 4; look++) assert.equal((await peer.edit()).slept, 2_000);
+		assert.equal(one.seen.cards.length, 1);
+	});
+
+	it("lets only one waiter replace a card after the grace period", async () => {
+		const one = worker("ask");
+		const peers = [peerOf(one), peerOf(one, "3")];
+		const wake = () => Promise.all(peers.map((peer) => peer.edit()));
+		await one.edit();
+		await wake();
+		one.seen.settled = { status: "declined" };
+		await one.edit();
+		one.seen.settled = undefined;
+		for (const { slept } of await wake()) assert.equal(slept, 1_000);
+		const edits = await wake();
+		assert.equal(edits.filter(({ answer }) => answer?.sleep?.signals).length, 1);
+		assert.equal(edits.filter(({ slept }) => slept > 0).length, 1);
+		assert.equal(one.seen.cards.length, 2);
+	});
+
+	/** The main conversation has the card. The helper waits for it. */
+	const both = async () => {
+		const main = worker("ask");
+		const peer = peerOf(main);
+		assert.ok((await main.edit()).answer?.sleep?.signals, "the main waits on its card");
+		const { answer, slept } = await peer.edit();
+		assert.equal(answer?.sleep?.signals, undefined, "the peer has no card");
+		assert.ok(slept > 0, "it looks again later");
+		main.seen.index = crossedIn(main.seen.index, "held");
+		return { main, peer };
+	};
+	/** The helper can ask only after the grace period. */
+	const expectReplacement = async ({ main, peer }: Awaited<ReturnType<typeof both>>) => {
+		assert.ok((await peer.edit()).slept > 0);
+		assert.equal(main.seen.cards.length, 1);
+		assert.ok((await peer.edit()).answer?.sleep?.signals);
+		assert.equal(main.seen.cards.length, 2);
+	};
+
+	it("holds both edits while the card stays open", async () => {
+		const { main, peer } = await both();
+		for (let look = 0; look < 50; look++) assert.ok((await peer.edit()).slept > 0);
+		assert.equal((await peer.edit()).slept, 30_000, "it looks less often after a time");
+		assert.ok((await main.edit()).answer?.sleep);
+		assert.equal(main.seen.cards.length, 1);
+		assert.deepEqual(main.kinds(), ["hold"]);
+		assert.deepEqual(main.seen.withdrawn, []);
+	});
+
+	it("gives the helper the new contract after a person chose it", async () => {
+		const { main, peer } = await both();
+		await main.answered("adopt");
+		assert.ok((await peer.edit()).slept > 0, "the server does not have the decision yet");
+		main.seen.index = crossedIn(main.seen.index, "adopting", ["1"]);
+		assert.match((await peer.edit()).answer?.block ?? "", /New contract: .*legs/);
+		assert.equal(main.seen.cards.length, 1);
+	});
+
+	it("lets the helper proceed on the old contract", async () => {
+		const { main, peer } = await both();
+		assert.equal((await main.answered("proceed")).answer, undefined);
+		main.seen.index = crossedIn(main.seen.index, "proceeded", ["1"]);
+		assert.equal((await peer.edit()).answer, undefined);
+		assert.equal(main.seen.cards.length, 1);
+	});
+
+	it("asks about the other edit after a person declines the first card", async () => {
+		const one = await both();
+		one.main.seen.settled = { status: "declined" };
+		assert.equal((await one.main.edit()).answer, undefined, "the edit of the main goes");
+		one.main.seen.index = crossedIn(one.main.seen.index, "open", ["1"]);
+		await expectReplacement(one);
+	});
+
+	it("asks about the other edit after a person stops the first call", async () => {
+		const one = await both();
+		await afterFailure(one.main.env, one.main.api, BACKGROUND_CONTEXT);
+		assert.deepEqual(one.main.seen.withdrawn, ["card-1"]);
+		await expectReplacement(one);
+	});
+
+	it("recovers when the server closes the card before its call wakes", async () => {
+		const one = await both();
+		one.main.seen.withdrawn.push("card-1");
+		one.main.seen.index = crossedIn(one.main.seen.index, "open");
+		await expectReplacement(one);
+	});
+
+	it("keeps the card after a restart when the helper wakes first", async () => {
+		const { main, peer } = await both();
+		main.env.asking.clear();
+		for (let look = 0; look < 3; look++) assert.ok((await peer.edit()).slept > 0);
+		assert.ok((await main.edit()).answer?.sleep?.signals);
+		for (let look = 0; look < 5; look++) assert.ok((await peer.edit()).slept > 0);
+		assert.equal(main.seen.cards.length, 1);
+	});
+
+	it("limits retries when the helper loses access to the Commons", async () => {
+		const { main, peer } = await both();
+		const { commons } = main.env;
+		main.env.commons = () => undefined;
+		assert.ok((await peer.edit()).slept > 0, "not let go");
+		main.env.commons = commons;
+		assert.ok((await peer.edit()).slept > 0, "the card is still open");
+		main.env.commons = () => undefined;
+		let looks = 0;
+		while ((await peer.edit()).answer !== undefined) assert.ok(++looks < 100, "it ends");
+		assert.ok(looks > 5, `${looks} looks`);
+		assert.equal(main.env.asking.size, 1, "the card of the main stays");
+	});
+
+	it("keeps the helper on hold after a timeout", async () => {
+		const { peer } = await both();
+		const { location } = peer.api;
+		peer.api.location = () => sleep(1_200).then(() => undefined);
+		assert.ok((await peer.edit()).slept > 0, "not let go");
+		peer.api.location = location;
+		assert.ok((await peer.edit()).slept > 0);
+	});
+});
+
+it("blocks a second edit from the same conversation while a person decides", async () => {
+	const one = worker("ask");
+	await one.edit();
+	one.seen.memos.clear();
+	assert.match((await one.edit()).answer?.block ?? "", /decides about another edit of yours/);
+	assert.equal(one.seen.cards.length, 1);
+});
+
+describe("a card that the server closed", () => {
+	/** Wake the call after the server closed its card. */
+	const closed = async (state: IndexCrossing["state"]) => {
+		const one = worker("ask");
+		await one.edit();
+		one.seen.settled = { status: "closed" };
+		one.seen.index = crossedIn(one.seen.index, state);
+		return { one, answer: (await one.edit()).answer };
+	};
+
+	it("blocks an undecided edit and asks again on retry", async () => {
+		const { one, answer } = await closed("open");
+		assert.match(answer?.block ?? "", /a person must still decide.*\nSend the same edit again/);
+		assert.deepEqual(one.kinds(), ["hold"], "the crossing is not released");
+		one.seen.memos.clear();
+		one.seen.settled = undefined;
+		assert.ok((await one.edit()).answer?.sleep?.signals);
+		assert.equal(one.seen.cards.length, 2);
+	});
+
+	it("uses a decision to adopt the new contract", async () => {
+		const { answer } = await closed("adopting");
+		assert.match(answer?.block ?? "", /New contract: .*legs/);
+	});
+
+	it("uses a decision to proceed on the old contract", async () => {
+		assert.equal((await closed("proceeded")).answer, undefined);
+	});
+
+	it("closes the card when a decision reaches the server before the hold", async () => {
+		const one = worker("ask", { cross: async () => ({ state: "adopting" }) });
+		assert.ok((await one.edit()).answer?.sleep);
+		await sleep(10);
+		assert.deepEqual(one.seen.withdrawn, ["card-1"], "nobody decides about one change twice");
 	});
 });
 
@@ -350,6 +608,18 @@ describe("an edit that uses several changed exports", () => {
 			asks?.event.kind === "answer" ? asks.event.also : undefined,
 			one.seen.index.changes.slice(1).map(({ key }) => key),
 		);
+	});
+
+	it("keeps an edit of a second contract on the same card while the owner decides", async () => {
+		const one = worker("ask");
+		const path = "web/fee.ts";
+		one.seen.index = indexWith([V1, { ...FEE, consumers: [DIALOG, path] }], "ask");
+		const peer = peerOf(one, "2", path);
+		await one.edit();
+		await one.answered("ask");
+		one.seen.index = crossedIn(one.seen.index, "asked");
+		for (let look = 0; look < 4; look++) assert.ok((await peer.edit()).slept > 0);
+		assert.equal(one.seen.cards.length, 1);
 	});
 
 	it("ask: when another one of them changes again, only a choice for the new contracts stands", async () => {

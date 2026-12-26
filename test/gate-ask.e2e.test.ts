@@ -2,6 +2,7 @@
 // the contract of `quoteRefund`; session B is about to edit a file that uses it.
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
+import { callAnswer } from "@earendil-works/pi-roam/v1/testing";
 import {
 	CHANGE_AGAIN,
 	CHANGE_CONTRACT,
@@ -10,7 +11,10 @@ import {
 	dialog,
 	EDIT_DIALOG_NEW,
 	EDIT_DIALOG_OLD,
+	EDIT_ROUTE_OLD,
+	REFUND,
 	REVERT_CONTRACT,
+	ROUTE,
 	Scene,
 	toolResults,
 } from "./scene.ts";
@@ -45,6 +49,51 @@ it("ask: a person adopts their contract; the agent rewrites the call; the crossi
 		"the aligned crossing",
 	);
 	assert.equal(board.crossings[0]!.changer.session, a);
+});
+
+it("ask: one card holds edits to two files in different conversations", async () => {
+	scene = await Scene.start({ gate: "ask" });
+	await changeContract(scene);
+	const spawn = await scene.subagent([EDIT_ROUTE_OLD, "I leave it."], { wait: false });
+	const b = await scene.session("Refund dialog copy", [spawn, EDIT_DIALOG_OLD, EDIT_DIALOG_NEW, "Done."]);
+	await scene.send(b);
+	const card = await scene.request("crossing");
+	const closed = scene.settled(card.request).then(({ kind, why }) => `the card closed: ${why ?? kind}`);
+	const held = Promise.all([scene.onHold(b, "agent"), scene.onHold(b, "subagent")]).then(() => "both on hold");
+	assert.equal(await Promise.race([closed, held]), "both on hold", "nobody answered the card");
+	assert.equal(await scene.openRequests("crossing"), 1);
+	await scene.answer(card.request, { choice: "adopt" });
+	const [ofSubagent] = toolResults(await scene.said(b, "I leave it.", "subagent"));
+	const [, ofAgent] = toolResults(await scene.said(b, "Done."));
+	for (const result of [ofSubagent, ofAgent]) assert.match(result!, /changed the contract of `quoteRefund`/);
+	const answers = [ofSubagent, ofAgent].filter((result) => /A person decided/.test(result!));
+	assert.equal(answers.length, 1, "the first of the two calls has the card");
+	assert.match(scene.read(ROUTE), /status: 200/, "the edit of the subagent did not run");
+	assert.doesNotMatch(dialog(scene), /You get back/, "the edit of the agent did not run");
+	assert.match(dialog(scene), /booking\.legs\.map/);
+	assert.equal(await scene.openRequests("crossing"), 0, "nobody is asked again");
+});
+
+it("ask: a merge closes the card and the next edit needs a new decision", async () => {
+	scene = await Scene.start({ gate: "ask" });
+	const folder = scene.workTree("dialog-copy");
+	await changeContract(scene);
+	const b = await scene.session("Refund dialog copy", [EDIT_DIALOG_OLD, EDIT_DIALOG_OLD, "Done."], { folder });
+	await scene.send(b);
+	const card = await scene.request("crossing");
+	await scene.onHold(b, "agent");
+	scene.git("commit", "--quiet", "--message", "Refund some legs", "--", REFUND);
+	// A shell command makes the worker check the history.
+	const c = await scene.session("Look", [callAnswer("bash", { command: "git log -1 --format=%s" }), "Looked."]);
+	await scene.send(c);
+	assert.equal((await scene.settled(card.request)).why, "withdrawn");
+	const next = await scene.request("crossing");
+	assert.equal((next.input as { landed: boolean }).landed, true, "the card is about the merged change");
+	assert.doesNotMatch(dialog(scene, folder), /You get back/, "nobody decided yet");
+	await scene.answer(next.request, { choice: "proceed" });
+	const [first] = toolResults(await scene.said(b, "Done."));
+	assert.match(first!, /a person must still decide.*\nSend the same edit again/);
+	assert.match(dialog(scene, folder), /You get back/);
 });
 
 it("ask: a person proceeds on the old contract; the edit runs and the crossing stays on the board", async () => {

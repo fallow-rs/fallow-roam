@@ -2,11 +2,14 @@
 //
 // It fails open. A call waits at most `HOOK_MS` for the gate itself; on a failure, or past the bound, it goes. Nothing
 // that arrives after the bound has an effect: a card that nobody waits for is withdrawn, and a crossing that the server
-// marked too late is taken back. The decision is a lookup in the index that the worker holds live. The one thing that
-// can need the server is the root of a new work tree: `knowRoot` reads it before the edit, at each model request.
+// marked too late is taken back. The worker checks the live index. It asks the server about a new work tree or a
+// card that the index does not show.
 //
 // A call that waits on a card is different: a person was asked about it. When it wakes and the gate can not look, as in
 // an update of the plugin, it looks again for a time (`STUMBLES_MAX`), and only then goes.
+//
+// Conversations in one session share a card for each contract. Only the call that raised the card gets its answer.
+// Other conversations check the crossing again. If the server closes the card, the gate checks the crossing again too.
 //
 // A conversation gets each contract one time. All calls that it wrote before it could read the answer are held: the
 // calls of one round, and each file that uses the contract. Then its calls pass. It is advice, not a security boundary:
@@ -27,6 +30,7 @@ import {
 	lateNews,
 	noteFor,
 	standing,
+	stillOpen,
 } from "./model/gate.ts";
 import { callKey } from "./model/keys.ts";
 import { rootOf } from "./model/paths.ts";
@@ -49,10 +53,16 @@ const TELL_MS = 350;
 const TRIES = 3;
 const RETRY_MS = 1_000;
 
-/** How often a call that waits for the owner looks at the crossing again, in ms. */
+/** The initial interval between checks for an answer, in ms. */
 const ASK_POLL_MS = 2_000;
 
-/** How many times in a row a held call can fail to look, with `ASK_POLL_MS` between, before it goes: half a minute. */
+/** The maximum interval between checks for the card of another conversation, in ms. */
+const LOOK_MAX_MS = 30_000;
+
+/** Time for the server to record a decision before another conversation can ask, in ms. */
+const DECISION_GRACE_MS = 1_000;
+
+/** A call can retry failed checks for half a minute. */
 const STUMBLES_MAX = 15;
 
 /** The longest excerpt of the held call that the card shows. */
@@ -66,6 +76,13 @@ const LATE_CALL = "note";
 
 /** The memo of a call's task: until when it waits for the owner of the change. */
 const ASKED_UNTIL = commonsPlugin.id("asked-until");
+
+/** When the call first had to wait for another conversation. */
+const WAITS_SINCE = commonsPlugin.id("waits-since");
+
+/** The server records only the first change of a card. All its contracts share this reservation. */
+type Card = { readonly conversation: string; readonly change: string; request?: string };
+type Reservation = Card | { readonly until: number };
 
 export type Place = { readonly machine: string; readonly folder: string };
 
@@ -89,16 +106,18 @@ export type Env = {
 	readonly person: () => Person | null;
 	/** Closes the card `request`: nobody waits for its answer. */
 	readonly withdraw: (request: string) => Promise<void>;
+	/** Checks a card when the index no longer shows its hold. */
+	readonly isOpen: (request: string, context: Context) => Promise<boolean>;
 	/**
 	 * What the gate told in this worker (`toldKey`). `sent`: the agent did not read it yet, so each call that it sends
 	 * now was written without it. The next request to the model makes it `read`.
 	 */
 	readonly told: Map<string, "sent" | "read">;
-	/** The contracts that a person is asked about now (`toldKey`): one card for a contract is enough. */
-	readonly asking: Set<string>;
+	/** The card or the end of the grace period for each contract. */
+	readonly asking: Map<string, Reservation>;
 	/** The repository of each folder the server was asked about, by `machine\nfolder`; `null`: none, or no answer. */
 	readonly roots: Map<string, Promise<KnownRoot | null>>;
-	/** How many times in a row the call of a card could not look, by the card's request. */
+	/** How many times in a row a call that waits could not look, by conversation and call. */
 	readonly stumbles: Map<string, number>;
 };
 
@@ -148,6 +167,9 @@ type Hold = {
 /** The card that a call waits on, kept in the call's task across wakes. */
 type Stage = { readonly request: string; readonly hold: Hold };
 
+/** A call keeps its own card or the time it first waited for another conversation. */
+type Waited = Stage | number;
+
 /** The gate's answer to `call`: `undefined` lets it go. It never rejects, and never takes longer than `HOOK_MS`. */
 export async function beforeEdit(
 	env: Env,
@@ -158,17 +180,24 @@ export async function beforeEdit(
 	if (!FILE_TOOLS.has(call.name)) return undefined;
 	const { context: bounded, cancel } = withCancel(context);
 	const timer = setTimeout(() => cancel(new Error("fallow: the bound of the gate passed")), HOOK_MS);
-	let held: Stage | undefined;
+	const name = `${api.conversation}|${call.id}`;
+	let waited: Waited | undefined;
 	try {
-		held = await awaitWithContext(api.kept<Stage>(STAGE, bounded), bounded);
+		waited =
+			(await awaitWithContext(api.kept<Stage>(STAGE, bounded), bounded)) ??
+			(await awaitWithContext(api.kept<number>(WAITS_SINCE, bounded), bounded));
+		if (typeof waited === "object") restoreCard(env, waited, api.conversation);
+		if (waited !== undefined && env.commons() === undefined) throw new Error("fallow: the Commons is not here now");
 		const answer = await awaitWithContext(
-			held === undefined ? decideCall(env, call, api, bounded) : again(env, held, call, api, bounded),
+			typeof waited === "object"
+				? again(env, waited, call, api, bounded)
+				: decideCall(env, waited, call, api, bounded),
 			bounded,
 		);
-		if (held !== undefined) env.stumbles.delete(held.request);
+		env.stumbles.delete(name);
 		return answer;
 	} catch {
-		return held === undefined ? undefined : later(env, held, api);
+		return waited === undefined ? undefined : later(env, waited, name, api);
 	} finally {
 		clearTimeout(timer);
 	}
@@ -179,13 +208,64 @@ function inTime(context: Context): void {
 	context.abortSignal?.throwIfAborted();
 }
 
-async function decideCall(env: Env, call: GateCall, api: GateApi, context: Context): Promise<GateAnswer | undefined> {
+async function decideCall(
+	env: Env,
+	since: number | undefined,
+	call: GateCall,
+	api: GateApi,
+	context: Context,
+): Promise<GateAnswer | undefined> {
 	const found = await crossed(env, call, api, context);
 	if (found === undefined || "block" in found) return found;
 	const { hold, how } = found;
-	if (eachOf(hold).some(({ entry }) => env.asking.has(toldKey(api.conversation, entry))))
+	const entries = [hold.entry, ...hold.also];
+	if (entries.some(({ contract }) => ownsCard(env, contract, api.conversation)))
 		return { block: alreadyAsked(hold.file) };
-	return how === "tell" ? tell(env, hold, api.conversation, context) : ask(env, hold, call, api, context);
+	if (how === "tell") return tell(env, hold, api.conversation, context);
+	// No await between the check and the reservation in ask. Several calls can wake together.
+	for (const { contract, key } of entries) {
+		const card = env.asking.get(contract);
+		if (card && "conversation" in card) return waitForCard(env, card, api, since, context);
+		if (card && api.now() < card.until) return poll(api, since, context, card.until);
+		// After a restart the index can show the hold before its call wakes.
+		const state = stateOf(env, key);
+		if (state === "asked" || (state === "held" && card === undefined)) return poll(api, since, context);
+	}
+	return ask(env, hold, call, api, context);
+}
+
+function ownsCard(env: Env, contract: string, conversation: string): boolean {
+	const card = env.asking.get(contract);
+	return card !== undefined && "conversation" in card && card.conversation === conversation;
+}
+
+/** A missing hold can mean a late report or a card that the server closed. */
+async function waitForCard(
+	env: Env,
+	card: Card,
+	api: GateApi,
+	since: number | undefined,
+	context: Context,
+): Promise<GateAnswer> {
+	if (since !== undefined && card.request !== undefined && !waitsForAnswer(stateOf(env, card.change))) {
+		const open = await env.isOpen(card.request, context);
+		inTime(context);
+		if (!open) {
+			const until = api.now() + DECISION_GRACE_MS;
+			for (const [contract, current] of env.asking) if (current === card) env.asking.set(contract, { until });
+			return { sleep: { until } };
+		}
+	}
+	return poll(api, since, context);
+}
+
+/** A card can stay open overnight. Increase the interval as the call waits. */
+async function poll(api: GateApi, start: number | undefined, context: Context, until?: number): Promise<GateAnswer> {
+	const now = api.now();
+	const since = start ?? (await api.keep<number>(WAITS_SINCE, now, context));
+	inTime(context);
+	const interval = Math.min(Math.max((now - since) / 10, ASK_POLL_MS), LOOK_MAX_MS);
+	return { sleep: { until: until ?? now + interval } };
 }
 
 /** What `call` crosses that its conversation did not read about, or the answer for a call written before it could. */
@@ -259,7 +339,7 @@ export async function lateNote(env: Env, api: GateApi, context: Context): Promis
 	if (commons === undefined || (env.who().private && !commons.privateSessions)) return undefined;
 	const conversation = api.conversation;
 	const [first] = lateNews(commons.index, conversation).filter(
-		({ entry }) => !env.told.has(toldKey(conversation, entry)) && !env.asking.has(toldKey(conversation, entry)),
+		({ entry }) => !env.told.has(toldKey(conversation, entry)) && !ownsCard(env, entry.contract, conversation),
 	);
 	if (first === undefined) return undefined;
 	const { entry, files, root } = first;
@@ -337,8 +417,21 @@ async function tell(env: Env, hold: Hold, conversation: string, context: Context
 /** `hold` as one hold for each of its changes. */
 const eachOf = (hold: Hold): Hold[] => [hold.entry, ...hold.also].map((entry) => ({ ...hold, entry, also: [] }));
 
-const keysOf = (hold: Hold, conversation: string): string[] =>
-	eachOf(hold).map(({ entry }) => toldKey(conversation, entry));
+/** Restore the card after a worker restart. Keep any more recent reservation. */
+function restoreCard(env: Env, { request, hold }: Stage, conversation: string): void {
+	const card = { conversation, change: hold.entry.key, request };
+	for (const { contract } of [hold.entry, ...hold.also]) if (!env.asking.has(contract)) env.asking.set(contract, card);
+}
+
+/** A late wake must never release the card of a newer call. */
+function releaseCard(env: Env, { request, hold }: Stage, until?: number): void {
+	for (const { contract } of [hold.entry, ...hold.also]) {
+		const card = env.asking.get(contract);
+		if (card === undefined || !("request" in card) || card.request !== request) continue;
+		if (until === undefined) env.asking.delete(contract);
+		else env.asking.set(contract, { until });
+	}
+}
 
 /** Whether the server marked in time that the agent gets the contract. */
 async function tells(env: Env, hold: Hold, conversation: string, context: Context): Promise<boolean> {
@@ -358,8 +451,11 @@ async function tells(env: Env, hold: Hold, conversation: string, context: Contex
 
 /** Raises the card from the call. The call sleeps until a person answers it. */
 async function ask(env: Env, hold: Hold, call: GateCall, api: GateApi, context: Context) {
-	const keys = keysOf(hold, api.conversation);
-	for (const key of keys) env.asking.add(key);
+	const card: Card = { conversation: api.conversation, change: hold.entry.key };
+	const entries = [hold.entry, ...hold.also];
+	const now = api.now();
+	for (const [key, previous] of env.asking) if ("until" in previous && previous.until <= now) env.asking.delete(key);
+	for (const { contract } of entries) env.asking.set(contract, card);
 	let raising: ReturnType<GateApi["raise"]> | undefined;
 	let stage: Stage;
 	let open: boolean;
@@ -369,19 +465,20 @@ async function ask(env: Env, hold: Hold, call: GateCall, api: GateApi, context: 
 		inTime(context);
 		raising = api.raise(cardOf(hold, call, env.person()));
 		const { request, status } = await awaitWithContext(raising, context);
+		card.request = request;
 		open = status === "open";
 		stage = await api.keep<Stage>(STAGE, { request, hold }, context);
 		inTime(context);
 	} catch (error) {
 		// The call goes, so nobody waits for the card.
-		for (const key of keys) env.asking.delete(key);
+		for (const { contract } of entries) if (env.asking.get(contract) === card) env.asking.delete(contract);
 		void raising?.then(({ request }) => env.withdraw(request)).catch(() => {});
 		throw error;
 	}
 	if (!open) return again(env, stage, call, api, context);
-	// The server refuses a hold on a contract that is not the newest one: the call then wakes, and looks again.
-	void note(env, hold, api.conversation, { kind: "hold", request: stage.request }).then((state) => {
-		if (state === null) void close(env, stage.request);
+	// A new contract or a decision can reach the server before the hold.
+	void note(env, hold, api.conversation, { kind: "hold", request: stage.request }).then((taken) => {
+		if (taken !== undefined && taken?.state !== "held") void close(env, stage.request);
 	});
 	return { sleep: { signals: [RequestSettled.key(stage.request)] } };
 }
@@ -419,19 +516,27 @@ async function close(env: Env, request: string): Promise<void> {
 	);
 }
 
-/**
- * A pass after the card closed with no choice. A person declined it or let it expire: the call goes. Or the server
- * closed it, because it was about something that is no longer so: the contract, the change, or the mode of the gate.
- */
-async function undecided(env: Env, hold: Hold, api: GateApi, context: Context): Promise<GateAnswer | undefined> {
+/** A decline or expiry lets this call pass. A server closure requires a new check. */
+async function undecided(
+	env: Env,
+	hold: Hold,
+	status: RequestSettledValue["status"],
+	api: GateApi,
+	context: Context,
+): Promise<GateAnswer | undefined> {
 	const now = standingOf(env, hold);
+	const mode = env.commons()?.index.mode;
 	if (now.kind === "newer") return askAgain(env, hold, now.entry, api);
 	const left = now.kind === "gone" ? standingAlso(env, hold) : [];
 	if (left[0] !== undefined) return askAgain(env, hold, left[0], api);
-	if (now.kind === "same" && env.commons()?.index.mode === "tell") {
+	if (now.kind === "same" && mode === "tell") {
 		// First the crossing is open again: only an open one can be told.
 		void note(env, hold, api.conversation, { kind: "stopped" });
 		return tell(env, hold, api.conversation, context);
+	}
+	if (status === "closed") {
+		if (mode === "off") void note(env, hold, api.conversation, { kind: "stopped" });
+		return undefined;
 	}
 	facts(env, eachOf(hold), api.conversation, { kind: "released" });
 	return undefined;
@@ -448,14 +553,14 @@ export async function afterFailure(env: Env, api: GateApi, context: Context): Pr
 	const stage = await api.kept<Stage>(STAGE, context);
 	if (stage === undefined) return;
 	const { request, hold } = stage;
-	for (const key of keysOf(hold, api.conversation)) env.asking.delete(key);
 	const settled = await api.settled(request, context);
 	if (settled === undefined) await close(env, request);
-	else if (stateOf(env, hold) !== "asked") return;
+	releaseCard(env, stage, api.now() + DECISION_GRACE_MS);
+	if (settled !== undefined && stateOf(env, hold.entry.key) !== "asked") return;
 	void note(env, hold, api.conversation, { kind: "stopped" });
 }
 
-/** A pass after the gate held the call. Until the call goes on, no other call raises a card for the same contract. */
+/** A pass after the gate raised the card. Until the call goes on, no other call raises a card for the same contract. */
 async function again(
 	env: Env,
 	stage: Stage,
@@ -463,32 +568,42 @@ async function again(
 	api: GateApi,
 	context: Context,
 ): Promise<GateAnswer | undefined> {
-	if (env.commons() === undefined) throw new Error("fallow: the Commons is not here now");
-	const answer = (await answerOf(env, stage, api, context)) ?? (await others(env, call, api, context));
-	for (const key of keysOf(stage.hold, api.conversation))
-		if (answer?.sleep === undefined) env.asking.delete(key);
-		else env.asking.add(key);
+	const answer = (await answerOf(env, stage, api, context)) ?? (await others(env, stage, call, api, context));
+	if (answer?.sleep === undefined) {
+		const decided = env.told.has(toldKey(api.conversation, stage.hold.entry));
+		releaseCard(env, stage, decided ? api.now() + DECISION_GRACE_MS : undefined);
+	}
 	return answer;
 }
 
-/** What still holds a call whose card lets it go: a card is about the changes of one session, and of ten at most. */
-async function others(env: Env, call: GateCall, api: GateApi, context: Context): Promise<GateAnswer | undefined> {
+/** Check for an unanswered question or a change that the first card did not cover. */
+async function others(
+	env: Env,
+	stage: Stage,
+	call: GateCall,
+	api: GateApi,
+	context: Context,
+): Promise<GateAnswer | undefined> {
 	const found = await crossed(env, call, api, context);
 	if (found === undefined || "block" in found) return found;
 	const { hold, how } = found;
-	// The task of a call keeps one card. The next one is for the edit that the agent sends again.
-	return how === "tell" ? tell(env, hold, api.conversation, context) : { block: alsoReached(hold.entry, hold.file) };
+	if (how === "tell") return tell(env, hold, api.conversation, context);
+	// Each task keeps only one card. A retry can raise a new one.
+	const same = eachOf(stage.hold).some(({ entry }) => entry.contract === hold.entry.contract);
+	return { block: (same ? stillOpen : alsoReached)(hold.entry, hold.file) };
 }
 
-/** A pass of a held call that could not look: it looks again soon, or goes when it could not for too long. */
-function later(env: Env, { request, hold }: Stage, api: GateApi): GateAnswer | undefined {
-	const count = (env.stumbles.get(request) ?? 0) + 1;
+/** Retry a failed check. After the last attempt only the call that raised the card can close it. */
+function later(env: Env, waited: Waited, name: string, api: GateApi): GateAnswer | undefined {
+	const count = (env.stumbles.get(name) ?? 0) + 1;
 	if (count <= STUMBLES_MAX) {
-		env.stumbles.set(request, count);
+		env.stumbles.set(name, count);
 		return { sleep: { until: api.now() + ASK_POLL_MS } };
 	}
-	env.stumbles.delete(request);
-	for (const key of keysOf(hold, api.conversation)) env.asking.delete(key);
+	env.stumbles.delete(name);
+	if (typeof waited === "number") return undefined;
+	const { request, hold } = waited;
+	releaseCard(env, waited);
 	void close(env, request);
 	for (const one of eachOf(hold)) void note(env, one, api.conversation, { kind: "stopped" });
 	return undefined;
@@ -506,7 +621,7 @@ async function answerOf(env: Env, stage: Stage, api: GateApi, context: Context):
 		return { sleep: { signals: [RequestSettled.key(stage.request)] } };
 	}
 	const choice = choiceOf(settled);
-	if (choice === undefined) return undecided(env, hold, api, context);
+	if (choice === undefined) return undecided(env, hold, settled.status, api, context);
 	const now = standingOf(env, hold);
 	const also = standingAlso(env, hold);
 	if (now.kind === "gone") return also[0] === undefined ? undefined : askAgain(env, hold, also[0], api);
@@ -550,9 +665,9 @@ async function waitForOwner(env: Env, hold: Hold, api: GateApi, context: Context
 		await within(note(env, hold, conversation, asks), ANSWER_MS);
 		return { sleep: { until: Math.min(api.now() + ASK_POLL_MS, deadline) } };
 	}
-	const state = stateOf(env, hold);
+	const state = stateOf(env, hold.entry.key);
 	const off = env.commons()?.index.mode === "off";
-	const waiting = !off && (state === undefined || state === "held" || state === "asked");
+	const waiting = !off && (state === undefined || waitsForAnswer(state));
 	if (waiting && api.now() < until) {
 		// Not asked yet: the server does not know the answer. It asks the owner once; a repeat does nothing.
 		if (state !== "asked") await within(note(env, hold, conversation, asks), ANSWER_MS);
@@ -580,10 +695,13 @@ function standingAlso(env: Env, hold: Hold): IndexEntry[] {
 		});
 }
 
+/** Whether a crossing in `state` waits for the answer to a card, or for the one of the owner. */
+const waitsForAnswer = (state: string | undefined): boolean => state === "held" || state === "asked";
+
 /** The state of a held call's crossing, as the index has it now. */
-function stateOf(env: Env, hold: Hold): GateIndex["crossings"][number]["state"] | undefined {
+function stateOf(env: Env, change: string): GateIndex["crossings"][number]["state"] | undefined {
 	const index = env.commons()?.index;
-	return index === undefined ? undefined : crossingOf(index, hold.entry.key)?.state;
+	return index === undefined ? undefined : crossingOf(index, change)?.state;
 }
 
 function standingOf(env: Env, hold: Hold): ReturnType<typeof standing> {

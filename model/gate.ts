@@ -329,6 +329,15 @@ export function alsoReached(entry: IndexEntry, path: string): string {
 	].join("\n");
 }
 
+/** The server closed the card but the crossing still needs a decision. */
+export function stillOpen(entry: IndexEntry, path: string): string {
+	return [
+		paused(oneLine(path, PATH_MAX)),
+		`The server closed the card, but a person must still decide about the change from ${sessionName(entry.changer)}.`,
+		"Send the same edit again. Fallow Commons will check the change again.",
+	].join("\n");
+}
+
 /** The reason the agent gets for a second call while a person decides about the first one. */
 export function alreadyAsked(path: string): string {
 	return [

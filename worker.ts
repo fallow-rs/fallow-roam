@@ -15,6 +15,7 @@ import {
 	nul,
 	obj,
 	type RequestId,
+	SessionRequests,
 	SessionRequestWrites,
 	str,
 	union,
@@ -106,7 +107,7 @@ export default defineFacet((host) => {
 		const harness = self.registry(SessionHarness);
 		let person: Person | null = null;
 		const told: Env["told"] = new Map();
-		const asking: Env["asking"] = new Set();
+		const asking: Env["asking"] = new Map();
 		const known: Env["roots"] = new Map();
 		const stumbles: Env["stumbles"] = new Map();
 		// Set by the part's effect, which runs before any work. A plain background context can not reach the server.
@@ -114,7 +115,12 @@ export default defineFacet((host) => {
 		thingHarness(self, BoardKind, (things, objects) => {
 			const nearest = things.at(-1);
 			const work = nearest === undefined ? undefined : withTicks(nearest.ref, "work");
-			if (nearest === undefined || work === undefined) return {};
+			if (nearest === undefined || work === undefined) {
+				// Without a gate the calls resume and release their cards.
+				asking.clear();
+				stumbles.clear();
+				return {};
+			}
 			const env: SessionEnv = {
 				held: nearest,
 				commons: () => {
@@ -127,6 +133,11 @@ export default defineFacet((host) => {
 						cross: (cross, context) => chord((ctx) => held.cross(cross, ctx), context),
 					};
 				},
+				isOpen: (request, context) =>
+					chord(async (ctx) => {
+						const requests = await ctx.get(SessionRequests, { session });
+						return (await requests.read({ request: request as RequestId }, ctx)).status === "open";
+					}, context),
 				withdraw: (request) =>
 					chord(async (ctx) => {
 						const writes = await ctx.get(SessionRequestWrites, { session });
