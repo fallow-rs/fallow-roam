@@ -59,8 +59,11 @@ const ASK_POLL_MS = 2_000;
 /** The maximum interval between checks for the card of another conversation, in ms. */
 const LOOK_MAX_MS = 30_000;
 
-/** Time for the server to record a decision before another conversation can ask, in ms. */
-const DECISION_GRACE_MS = 1_000;
+/** Time for a change on the server to reach the worker, in ms. */
+const UPDATE_MS = 1_000;
+
+/** Allow time for each attempt to report a decision and for the index update, in ms. */
+const DECISION_GRACE_MS = TRIES * ANSWER_MS + (TRIES - 1) * RETRY_MS + UPDATE_MS;
 
 /** A call can retry failed checks for half a minute. */
 const STUMBLES_MAX = 15;
@@ -82,7 +85,7 @@ const WAITS_SINCE = commonsPlugin.id("waits-since");
 
 /** The server records only the first change of a card. All its contracts share this reservation. */
 type Card = { readonly conversation: string; readonly change: string; request?: string };
-type Reservation = Card | { readonly until: number };
+type Reservation = Card | { readonly until: number; readonly request: string };
 
 export type Place = { readonly machine: string; readonly folder: string };
 
@@ -225,11 +228,18 @@ async function decideCall(
 	// No await between the check and the reservation in ask. Several calls can wake together.
 	for (const { contract, key } of entries) {
 		const card = env.asking.get(contract);
-		if (card && "conversation" in card) return waitForCard(env, card, api, since, context);
-		if (card && api.now() < card.until) return poll(api, since, context, card.until);
-		// After a restart the index can show the hold before its call wakes.
-		const state = stateOf(env, key);
-		if (state === "asked" || (state === "held" && card === undefined)) return poll(api, since, context);
+		if (card && "conversation" in card) {
+			if (waitsForAnswer(stateOf(env, card.change))) return poll(api, since, context);
+			return waitForCard(env, contract, card.request, api, since, context);
+		}
+		if (card && api.now() < card.until)
+			return poll(api, since, context, Math.min(card.until, api.now() + ASK_POLL_MS));
+		const index = env.commons()?.index;
+		const crossing = index && crossingOf(index, key);
+		if (crossing?.state === "asked") return poll(api, since, context);
+		// A stored hold can outlive its card if the worker lost the stop report.
+		if (crossing?.state === "held" && crossing.request !== card?.request)
+			return waitForCard(env, contract, crossing.request, api, since, context);
 	}
 	return ask(env, hold, call, api, context);
 }
@@ -239,24 +249,24 @@ function ownsCard(env: Env, contract: string, conversation: string): boolean {
 	return card !== undefined && "conversation" in card && card.conversation === conversation;
 }
 
-/** A missing hold can mean a late report or a card that the server closed. */
+/** Check the request when the index and the worker disagree about a hold. */
 async function waitForCard(
 	env: Env,
-	card: Card,
+	contract: string,
+	request: string | undefined,
 	api: GateApi,
 	since: number | undefined,
 	context: Context,
 ): Promise<GateAnswer> {
-	if (since !== undefined && card.request !== undefined && !waitsForAnswer(stateOf(env, card.change))) {
-		const open = await env.isOpen(card.request, context);
-		inTime(context);
-		if (!open) {
-			const until = api.now() + DECISION_GRACE_MS;
-			for (const [contract, current] of env.asking) if (current === card) env.asking.set(contract, { until });
-			return { sleep: { until } };
-		}
-	}
-	return poll(api, since, context);
+	if (since === undefined || request === undefined) return poll(api, since, context);
+	const previous = env.asking.get(contract);
+	const open = await env.isOpen(request, context);
+	inTime(context);
+	if (open || previous !== env.asking.get(contract)) return poll(api, since, context);
+	// Only the original task receives the answer. It can still be in the process of a retry.
+	const until = api.now() + DECISION_GRACE_MS;
+	env.asking.set(contract, { until, request });
+	return { sleep: { until } };
 }
 
 /** A card can stay open overnight. Increase the interval as the call waits. */
@@ -427,9 +437,9 @@ function restoreCard(env: Env, { request, hold }: Stage, conversation: string): 
 function releaseCard(env: Env, { request, hold }: Stage, until?: number): void {
 	for (const { contract } of [hold.entry, ...hold.also]) {
 		const card = env.asking.get(contract);
-		if (card === undefined || !("request" in card) || card.request !== request) continue;
+		if (card === undefined || !("conversation" in card) || card.request !== request) continue;
 		if (until === undefined) env.asking.delete(contract);
-		else env.asking.set(contract, { until });
+		else env.asking.set(contract, { until, request });
 	}
 }
 
@@ -555,7 +565,7 @@ export async function afterFailure(env: Env, api: GateApi, context: Context): Pr
 	const { request, hold } = stage;
 	const settled = await api.settled(request, context);
 	if (settled === undefined) await close(env, request);
-	releaseCard(env, stage, api.now() + DECISION_GRACE_MS);
+	releaseCard(env, stage, api.now() + UPDATE_MS);
 	if (settled !== undefined && stateOf(env, hold.entry.key) !== "asked") return;
 	void note(env, hold, api.conversation, { kind: "stopped" });
 }
@@ -568,10 +578,13 @@ async function again(
 	api: GateApi,
 	context: Context,
 ): Promise<GateAnswer | undefined> {
-	const answer = (await answerOf(env, stage, api, context)) ?? (await others(env, stage, call, api, context));
+	const settled = await api.settled(stage.request, context);
+	inTime(context);
+	const answer = (await answerOf(env, stage, settled, api, context)) ?? (await others(env, stage, call, api, context));
 	if (answer?.sleep === undefined) {
 		const decided = env.told.has(toldKey(api.conversation, stage.hold.entry));
-		releaseCard(env, stage, decided ? api.now() + DECISION_GRACE_MS : undefined);
+		const grace = settled?.status === "resolved" ? DECISION_GRACE_MS : UPDATE_MS;
+		releaseCard(env, stage, decided ? api.now() + grace : undefined);
 	}
 	return answer;
 }
@@ -610,11 +623,15 @@ function later(env: Env, waited: Waited, name: string, api: GateApi): GateAnswer
 }
 
 /** What the person's answer, or the owner's, does with the call. It counts for the contract of the card. */
-async function answerOf(env: Env, stage: Stage, api: GateApi, context: Context): Promise<GateAnswer | undefined> {
+async function answerOf(
+	env: Env,
+	stage: Stage,
+	settled: RequestSettledValue | undefined,
+	api: GateApi,
+	context: Context,
+): Promise<GateAnswer | undefined> {
 	const conversation = api.conversation;
 	const { hold } = stage;
-	const settled = await api.settled(stage.request, context);
-	inTime(context);
 	if (settled === undefined) {
 		// The server closes a card that nobody has to answer any more. A server that stopped before it did leaves it open.
 		if (standingOf(env, hold).kind !== "same" || env.commons()?.index.mode !== "ask") void close(env, stage.request);

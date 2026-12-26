@@ -78,7 +78,8 @@ function indexWith(
 function crossedIn(index: GateIndex, state: IndexCrossing["state"], told: string[] = []): GateIndex {
 	const { key, changer, export: exported, before, after } = index.changes[0]!;
 	const sides = { change: key, other: changer, files: [DIALOG], export: exported, before, after };
-	return { ...index, crossings: [{ role: "consumer", ...sides, state, told, untold: [] }] };
+	const card = state === "held" ? { request: "card-1" } : {};
+	return { ...index, crossings: [{ role: "consumer", ...sides, ...card, state, told, untold: [] }] };
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -280,6 +281,28 @@ describe("conversations that use one contract", () => {
 		assert.equal(one.seen.cards.length, 1);
 	});
 
+	it("allows the server to retry an answer before a peer asks again", async () => {
+		let attempts = 0;
+		const one = worker("ask", {
+			cross: async (cross) => {
+				if (cross.event.kind === "answer" && ++attempts === 1) throw new Error("offline");
+				return takes(cross);
+			},
+		});
+		const peer = peerOf(one);
+		await one.edit();
+		one.seen.index = crossedIn(one.seen.index, "held");
+		await one.answered("adopt");
+		await afterFailure(one.env, one.api, BACKGROUND_CONTEXT);
+		one.seen.now += 1_000;
+		assert.ok((await peer.edit()).slept > 0, "the first retry is still in flight");
+		assert.equal(one.seen.cards.length, 1);
+		await sleep(1_100);
+		assert.equal(attempts, 2);
+		one.seen.index = crossedIn(one.seen.index, "adopting", ["1"]);
+		assert.match((await peer.edit()).answer?.block ?? "", /New contract: .*legs/);
+	});
+
 	it("lets only one waiter replace a card after the grace period", async () => {
 		const one = worker("ask");
 		const peers = [peerOf(one), peerOf(one, "3")];
@@ -373,6 +396,19 @@ describe("conversations that use one contract", () => {
 		assert.equal(main.seen.cards.length, 1);
 	});
 
+	it("recovers a stale hold when the worker lost the stop report", async () => {
+		const { main, peer } = await both();
+		const { commons } = main.env;
+		main.env.commons = () => undefined;
+		for (let look = 0; look < 16; look++) await main.edit();
+		assert.deepEqual(main.seen.withdrawn, ["card-1"]);
+		main.env.commons = commons;
+		for (let look = 0; look < 5; look++) {
+			if ((await peer.edit()).answer?.sleep?.signals) break;
+		}
+		assert.equal(main.seen.cards.length, 2, "the old card cannot receive an answer");
+	});
+
 	it("limits retries when the helper loses access to the Commons", async () => {
 		const { main, peer } = await both();
 		const { commons } = main.env;
@@ -422,6 +458,18 @@ describe("a card that the server closed", () => {
 		one.seen.memos.clear();
 		one.seen.settled = undefined;
 		assert.ok((await one.edit()).answer?.sleep?.signals);
+		assert.equal(one.seen.cards.length, 2);
+	});
+
+	it("asks again on retry if the index still shows the closed card", async () => {
+		const { one, answer } = await closed("held");
+		assert.match(answer?.block ?? "", /a person must still decide/);
+		one.seen.withdrawn.push("card-1");
+		one.seen.settled = undefined;
+		const retry = peerOf(one, "1");
+		assert.ok((await retry.edit()).slept > 0);
+		assert.ok((await retry.edit()).slept > 0);
+		assert.ok((await retry.edit()).answer?.sleep?.signals);
 		assert.equal(one.seen.cards.length, 2);
 	});
 

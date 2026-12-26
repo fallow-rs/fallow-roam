@@ -2,6 +2,7 @@
 
 ### Fixed
 
+- Conversations in one session share one approval card for each contract. If the server closes a card without an answer, the gate checks the edit again.
 - The board does not say "Ready to merge" while the gate holds an edit of one of the two sessions.
 - The mark "From an earlier check" follows the work tree of the change. A good check in another work tree or repository does not remove it. A good check in the same work tree always does.
 - The merge order puts a session after the change that it uses, also when that change is of sessions that must merge together.

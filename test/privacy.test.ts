@@ -181,6 +181,15 @@ describe("the index of another session's worker", () => {
 	/** What the worker of session `session` holds, as text. */
 	const read = (store: Store, session: string) => JSON.stringify(indexOf(store, SETTINGS, session));
 
+	it("shows the card identifier only to the session that raised it", () => {
+		const store = privateConsumer();
+		const [id] = Object.keys(store.crossings);
+		const held = crossingEvent(store, id!, { kind: "hold", conversation: "1", request: "REQUEST-1", file: SECRET });
+		assert.match(read(held, "sb"), /REQUEST-1/);
+		assert.doesNotMatch(read(held, "sa"), /REQUEST-1/);
+		assert.doesNotMatch(read(held, "sc"), /REQUEST-1/);
+	});
+
 	it("has no file of a Private consumer beside the public reach of the change", () => {
 		const store = claimed(privateConsumer(), "sc", "docs/a.md", 3);
 		const { changes, ...rest } = indexOf(store, SETTINGS, "sc");
