@@ -479,6 +479,7 @@ function indexCrossing(store: Store, row: CrossingRow, session: string): IndexCr
 			before: hidden ? null : row.before,
 			after: hidden ? null : row.after,
 			state: row.state.kind,
+			...(role === "consumer" && row.state.kind === "held" ? { request: row.state.request } : {}),
 			told: role === "consumer" ? row.told : [],
 			untold: role === "consumer" ? untoldOf(store, row) : [],
 		},

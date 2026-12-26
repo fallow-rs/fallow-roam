@@ -17,7 +17,21 @@
 // state was. `aligned` says that the consumer edited each of its files after it got the contract. It does not say that
 // the code is correct: the plugin does not check that.
 
-import { arr, bool, int, lit, map, nul, num, obj, oneOf, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import {
+	arr,
+	bool,
+	int,
+	lit,
+	map,
+	nul,
+	num,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+	union,
+} from "@earendil-works/pi-roam/v1";
 
 /** How the gate acts on a crossing. */
 export const GateMode = oneOf("tell", "ask", "off");
@@ -368,6 +382,8 @@ export const IndexCrossing = obj({
 	before: union([str(), nul()]),
 	after: union([str(), nul()]),
 	state: oneOf("open", "held", "asked", "adopting", "aligned", "proceeded", "settled"),
+	/** Only the consumer can check whether its card still exists after a restart. */
+	request: opt(str()),
 	/** The conversations of the session that got the contract. */
 	told: arr(str()),
 	/** The conversations that edited one of the files and did not get it. */
