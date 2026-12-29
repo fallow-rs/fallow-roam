@@ -25,8 +25,12 @@ jobs:
             run: npm run check
           - name: Server and end-to-end tests
             run: npm test
+          - name: End-to-end tests with the real Fallow
+            run: |
+              npm install --prefix "$RUNNER_TEMP/fallow" fallow@4.1.0
+              FALLOW_BIN="$RUNNER_TEMP/fallow/node_modules/.bin/fallow" npm test
           - name: Page tests
-            run: npm run test:page
+            run: CHROMIUM_BIN=/usr/bin/google-chrome npm run test:page
           - name: Browser test
             run: CHROMIUM_BIN=/usr/bin/google-chrome npm run test:browser
     steps:
