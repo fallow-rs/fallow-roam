@@ -1,3 +1,10 @@
+## [0.1.1]
+
+### Fixed
+
+- The agent knows that the check runs by itself after an edit. When you ask if the check ran, it reads the result and does not run a Fallow command.
+- The heading of a card names a session without a known person by its letter. The name of the session is on a line below it.
+
 ## [0.1.0]
 
 ### Added

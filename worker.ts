@@ -189,6 +189,8 @@ const DESCRIPTION =
 const INSTRUCTIONS = [
 	"Fallow Commons follows the sessions of this project. A crossing is when another session changed the contract of an",
 	"export (its signature or type) and you are about to change a file that uses it, or the reverse.",
+	"The check runs by itself after each `edit` or `write`: you run no Fallow command for it. When a person asks if the",
+	"check ran, call `brief`. It waits for the check and gives its result.",
 	"Before an edit that crosses a change, Fallow tells you the new contract one time. Write your call for it.",
 	"`reach` lists what your change reaches. `crossings` lists open crossings. `rules` gives the project rules for files",
 	"before you edit them. `brief` gives Fallow's review brief of the working tree.",

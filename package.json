@@ -1,6 +1,6 @@
 {
 	"name": "fallow-roam",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Shows when one session's change reaches the work of another session, before the edit.",
 	"keywords": [
 		"pi-roam-plugin",

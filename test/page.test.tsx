@@ -455,6 +455,21 @@ describe("the crossing card", () => {
 		assert.ok(page);
 	});
 
+	it("names a session with no known person by its letter in the heading, and by its name below it", async () => {
+		const long = "In packages/payments/src/refund.ts, change quoteRefund to take the legs";
+		const alone = { ...input, changer: { letter: "A", name: long, person: null } };
+		const { page } = await start(({ session }) => (
+			<>
+				<h2>
+					<CrossingTitle input={alone} />
+				</h2>
+				<CrossingCard {...form(session, alone)} />
+			</>
+		));
+		await page.screen.findByText("Session A: In packages/payments/src/refund.ts, chan…");
+		assert.equal(page.screen.getByRole("heading").textContent, "Session A changed quoteRefund. This edit uses it.");
+	});
+
 	it("shows a private session with no name, path or code, and the one choice to ask its owner", async () => {
 		const answers: Choice[] = [];
 		const { page } = await start(({ session }) => (
