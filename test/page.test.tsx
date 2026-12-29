@@ -466,7 +466,7 @@ describe("the crossing card", () => {
 				<CrossingCard {...form(session, alone)} />
 			</>
 		));
-		await page.screen.findByText("Session A: In packages/payments/src/refund.ts, chan…");
+		await page.screen.findByText("Session A: In packages/payments/src/refund.ts, cha…");
 		assert.equal(page.screen.getByRole("heading").textContent, "Session A changed quoteRefund. This edit uses it.");
 	});
 
