@@ -1,7 +1,14 @@
 {
 	"name": "fallow-roam",
 	"version": "0.1.0",
-	"description": "Fallow Commons: a Pi Roam plugin that shows when the change of one session reaches the work of another session, before the edit.",
+	"description": "Shows when one session's change reaches the work of another session, before the edit.",
+	"keywords": [
+		"pi-roam-plugin",
+		"fallow",
+		"coding-agents",
+		"typescript",
+		"static-analysis"
+	],
 	"license": "MIT",
 	"repository": {
 		"type": "git",
@@ -34,8 +41,8 @@
 		"@earendil-works/pi-roam": "^1.11.0"
 	},
 	"devDependencies": {
-		"@earendil-works/pi-roam": "1.11.0",
 		"@biomejs/biome": "2.3.5",
+		"@earendil-works/pi-roam": "1.12.0",
 		"@testing-library/dom": "10.4.2",
 		"@testing-library/user-event": "14.6.14",
 		"@types/node": "22.19.19",
@@ -47,7 +54,7 @@
 		"format": "biome check --write .",
 		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
 		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-concurrency=4 --test-timeout=120000 \"test/*.test.ts\"",
-		"test:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit \"test/*.test.tsx\"",
+		"test:page": "node --disable-warning=ExperimentalWarning test/page/run.ts",
 		"test:browser": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.browser.ts\""
 	}
 }

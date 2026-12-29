@@ -18,12 +18,12 @@ You need:
 
 - Pi Roam 1.11 or later, with Node.js 26.15.1 or later.
 - A git repository with TypeScript or JavaScript and at least one commit.
-- [Fallow](https://github.com/fallow-rs/fallow) 4.0.0 or later. This is the first version that reports changed signatures. **It is not on npm yet.** With an older version the board shows who edits what, but it finds no crossings.
+- [Fallow](https://github.com/fallow-rs/fallow) 4.0.0 or later. This is the first version that reports changed signatures. With an older version the board shows who edits what, but it finds no crossings.
 
 1. Install the plugin in a Pi Roam that runs:
 
    ```sh
-   pi-roam plugin install git:github.com/fallow-rs/fallow-roam
+   pi-roam plugin install npm:fallow-roam
    ```
 
 2. Install Fallow on the machine where the sessions work: `npm install --global fallow`. The plugin runs only the `fallow` on the `PATH`, never one from the project.
