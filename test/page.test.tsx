@@ -602,7 +602,8 @@ describe("the Settings part", () => {
 		await page.user.click(page.screen.getByRole("switch", { name: /^Brief/ }));
 		const base = page.screen.getByRole("textbox", { name: /Merge into/ });
 		await page.user.clear(base);
-		await page.user.type(base, "develop{Enter}");
+		await page.user.type(base, "develop");
+		await page.user.keyboard("{Enter}");
 		await waitFor(() =>
 			assert.deepEqual(calls(), [
 				["setPrivateSessions", { on: true }],
