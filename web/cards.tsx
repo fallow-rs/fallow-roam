@@ -14,11 +14,16 @@ import { useCommons } from "./use-commons.ts";
 
 type Who = { readonly letter: string; readonly name: string | null; readonly person: string | null };
 
-/** A session as a sentence names it: its person, else its letter and its name. */
+/** A session as a sentence names it: its person, else its letter. `SessionLine` then has its name. */
 function useNamed(): (who: Who) => string {
 	const { t } = useMessages(messages);
-	return ({ letter, name, person }) =>
-		person ?? (name === null ? t("aPrivateSession") : t("sessionNamed", letter, name));
+	return ({ letter, name, person }) => person ?? (name === null ? t("aPrivateSession") : t("sessionLetter", letter));
+}
+
+/** The name of a session that the heading names by its letter: Roam makes it from the first message, so it can be long. */
+function SessionLine({ of: { letter, name, person } }: { readonly of: Who }) {
+	const { t } = useMessages(messages);
+	return name === null || person !== null ? null : <p className={styles.quiet}>{t("sessionNamed", letter, name)}</p>;
 }
 
 /** The heading of the crossing card: who did what, in one sentence. */
@@ -67,6 +72,7 @@ export function CrossingCard({
 				<p className={styles.quiet}>{t("cardPrivateLine")}</p>
 			) : (
 				<section className={styles.side}>
+					<SessionLine of={changer} />
 					<Signature after={input.after} before={input.before} />
 					{input.changedFile === null ? null : <Path line={input.line} path={input.changedFile} />}
 					<Also changes={input.also} />
@@ -157,6 +163,7 @@ export function AskCard({
 	return (
 		<div className={styles.card} data-commons-card="ask">
 			<section className={styles.side}>
+				<SessionLine of={input.consumer} />
 				<Signature after={input.after} before={input.before} />
 				<Also changes={input.also} />
 			</section>

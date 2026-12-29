@@ -196,7 +196,8 @@ export const messages = commonsPlugin.messages({
 		cardPrivateLine: "Its code is not shown. Only its owner can say what this edit must do.",
 		cardApart: (who: string) =>
 			`${who} works in another work tree and did not merge yet, so this session does not have the change.`,
-		sessionNamed: (letter: string, name: string) => `Session ${letter} (${clip(name)})`,
+		sessionLetter: (letter: string) => `Session ${letter}`,
+		sessionNamed: (letter: string, name: string) => `Session ${letter}: ${clip(name)}`,
 		showEdit: "Show the edit",
 		hideEdit: "Hide the edit",
 		editOf: (file: string) => `The edit of ${file}`,
